@@ -35,6 +35,15 @@ $question = $_POST['question'] ?? 'What does this repository do, in two sentence
 
 $isSubmit = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 
+// LLM config: loaded first so the page header can show it even if the MCP server is down.
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config = file_exists($configFile) ? require $configFile : [];
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? ''
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
+
 $availableTools = [];      // name => description, straight from the server
 $discoveredTools = [];     // names actually registered on the agent
 $finalResponse = '';
@@ -69,13 +78,6 @@ try {
     $selected = array_values(array_intersect($selected, array_keys($availableTools)));
 
     // --- 2. Build the agent and register only the selected tools ---
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config = file_exists($configFile) ? require $configFile : [];
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
 
     $agent = new Agent(
         llm: $llmConfig,
@@ -95,8 +97,8 @@ try {
     // --- 3. Ask the agent a question that requires calling the MCP server ---
     if ($isSubmit) {
         if ($discoveredTools === []) {
-            $error = 'Select at least one MCP tool before asking a question — '
-                . 'with none registered the agent has nothing to call.';
+            $error = 'Select at least one MCP tool before asking a question. '
+                . 'With none registered the agent has nothing to call.';
         } else {
             $finalResponse = $agent->chat("Repository: {$repo}\nQuestion: {$question}");
         }
@@ -105,139 +107,108 @@ try {
     $error = $e->getMessage();
 }
 
+require_once __DIR__ . '/components/layout.php';
+
+example_page_start(
+    'MCP tools',
+    'A research assistant that calls tools discovered from a remote MCP server (DeepWiki) instead of local PHP callables. You choose which tools it may use.',
+    $agent ?? $llmConfig
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MCP Tools - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>🔌 MCP Tools</h1>
-            <p>The agent calls tools discovered from a remote MCP server (DeepWiki) instead of local PHP callables.</p>
-        </div>
 
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
+<form method="post" class="panel panel-request">
+    <h2>Your request</h2>
+    <p class="panel-note">
+        Discovery: <code>McpClient::listTools()</code> asked <code><?= e($mcpUrl) ?></code> for its tools and registered nothing.
+        Tick the ones to allow; <code>registerMcpServer($client, [...])</code> registers only those, and each registered tool's schema is sent with every request.
+    </p>
 
-        <div class="card" style="border-left: 4px solid #14b8a6;">
-            <h2>🧰 Step 1 — Discovery: what does <?php echo htmlspecialchars($mcpUrl); ?> offer?</h2>
-            <p style="color:#64748b; font-size:0.9rem;">
-                <code>McpClient::listTools()</code> asks the server for its tool list and registers nothing —
-                so you can read the names before deciding which ones to allow.
-            </p>
-            <?php if ($availableTools === []): ?>
-                <p style="color:#888;">No tools discovered — the MCP handshake happens on page load; check the error box below if this stays empty.</p>
-            <?php else: ?>
-                <p>
-                    <span class="status-badge skipped"><?php echo count($availableTools); ?> available</span>
-                    <?php if ($isSubmit): ?>
-                        <span class="status-badge success"><?php echo count($discoveredTools); ?> registered</span>
-                        <?php if ($skippedTools !== []): ?>
-                            <span class="status-badge error"><?php echo count($skippedTools); ?> skipped</span>
-                        <?php endif; ?>
-                    <?php endif; ?>
-                </p>
-            <?php endif; ?>
-        </div>
-
-        <form method="POST" class="card" style="border-bottom: 4px solid #3b82f6;">
-            <h2>🎛️ Step 2 — Allowlist: pick the tools to register</h2>
-            <p style="color:#64748b; font-size:0.9rem;">
-                <code>registerMcpServer($client, allowlist: [...])</code> registers only what you tick.
-                Every registered tool ships its JSON Schema to the model on <em>every</em> request, so
-                unchecking a tool removes that cost. A name the server doesn't expose is ignored, not an error.
-            </p>
-
-            <?php if ($availableTools === []): ?>
-                <p style="color:#888;">Nothing to select — discovery failed or the server is unreachable.</p>
-            <?php else: ?>
-                <div class="tool-picker">
-                    <?php foreach ($availableTools as $toolName => $toolDescription): ?>
-                        <?php $isChecked = in_array($toolName, $selected, true); ?>
-                        <label class="tool-option">
-                            <input type="checkbox" name="tools[]" value="<?php echo htmlspecialchars($toolName); ?>"
-                                <?php echo $isChecked ? 'checked' : ''; ?>>
-                            <span class="tool-name"><code><?php echo htmlspecialchars($toolName); ?></code></span>
-                            <?php if ($toolDescription !== ''): ?>
-                                <span class="tool-desc"><?php echo htmlspecialchars($toolDescription); ?></span>
-                            <?php endif; ?>
-                            <?php if ($isSubmit): ?>
-                                <span class="status-badge <?php echo $isChecked ? 'success' : 'skipped'; ?>">
-                                    <?php echo $isChecked ? 'registered' : 'not registered'; ?>
-                                </span>
-                            <?php endif; ?>
-                        </label>
-                    <?php endforeach; ?>
-                </div>
-            <?php endif; ?>
-
-            <div class="input-group" style="margin-top:1rem;">
-                <input type="text" name="repo" value="<?php echo htmlspecialchars($repo); ?>" placeholder="owner/repo">
-            </div>
-            <div class="input-group" style="margin-top:0.75rem;">
-                <input type="text" name="question" value="<?php echo htmlspecialchars($question); ?>" placeholder="Your question">
-                <button type="submit">Ask</button>
-            </div>
-        </form>
-
-        <div class="grid-split-inv">
-            <div class="card">
-                <h2>⛓️ MCP Tool Calls</h2>
-                <div class="log-box" style="font-size:0.875rem;">
-                    <?php $logs = $agent ? $agent->getActivityLog() : []; ?>
-                    <?php if (empty($logs)): ?>
-                        <div style="color:#888;">No tool calls recorded yet. Submit a question above.</div>
-                    <?php endif; ?>
-                    <?php foreach ($logs as $log): ?>
-                        <div class="log-item"><?php echo htmlspecialchars($log); ?></div>
-                    <?php endforeach; ?>
-                </div>
-            </div>
-
-            <div class="card">
-                <h2>🤖 Agent Response</h2>
-                <div class="agent-resp">
-                    <?php echo $finalResponse !== '' ? nl2br(htmlspecialchars($finalResponse)) : 'Processing...'; ?>
-                </div>
-                <?php if ($error): ?>
-                    <div class="error-box"><?php echo htmlspecialchars($error); ?></div>
-                <?php endif; ?>
-            </div>
-        </div>
-
-        <div class="card">
-            <h2>🧾 What ran</h2>
+    <?php if ($availableTools === []): ?>
+        <p class="answer-empty">No tools discovered. The MCP handshake runs on page load; see the error below.</p>
+    <?php else: ?>
+        <p>
+            <span class="status-badge skipped"><?= count($availableTools) ?> available</span>
             <?php if ($isSubmit): ?>
-<pre style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:1rem; overflow-x:auto; font-size:0.85rem;">// 1. Discover — registers nothing
-$available = $mcpClient-&gt;listTools();
+                <span class="status-badge success"><?= count($discoveredTools) ?> registered</span>
+                <?php if ($skippedTools !== []): ?>
+                    <span class="status-badge warning"><?= count($skippedTools) ?> not registered</span>
+                <?php endif; ?>
+            <?php endif; ?>
+        </p>
+        <div class="tool-picker">
+            <?php foreach ($availableTools as $toolName => $toolDescription): ?>
+                <?php $isChecked = in_array($toolName, $selected, true); ?>
+                <label class="tool-option">
+                    <input type="checkbox" name="tools[]" value="<?= e($toolName) ?>" <?= $isChecked ? 'checked' : '' ?>>
+                    <div>
+                        <div class="tool-name"><code><?= e($toolName) ?></code></div>
+                        <?php if ($toolDescription !== ''): ?>
+                            <div class="tool-desc"><?= e($toolDescription) ?></div>
+                        <?php endif; ?>
+                    </div>
+                </label>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+
+    <div class="fields">
+        <label class="field">
+            <span>Repository</span>
+            <input type="text" name="repo" value="<?= e($repo) ?>" placeholder="owner/repo">
+            <small>Any public GitHub repository DeepWiki has indexed.</small>
+        </label>
+        <label class="field">
+            <span>Question</span>
+            <input type="text" name="question" value="<?= e($question) ?>" placeholder="Your question">
+        </label>
+    </div>
+    <div class="form-actions">
+        <button type="submit">Ask</button>
+    </div>
+</form>
+
+<?php example_error($error); ?>
+
+<div class="grid-split">
+    <section class="panel">
+        <h2>Answer</h2>
+        <?php if ($finalResponse !== ''): ?>
+            <?= example_markdown($finalResponse) ?>
+        <?php else: ?>
+            <p class="answer-empty">Ask a question. The model calls the ticked DeepWiki tools over MCP and answers from what they return.</p>
+        <?php endif; ?>
+    </section>
+
+    <section class="panel">
+        <h2>What the agent did</h2>
+        <?php example_timeline($agent ? $agent->getActivityEvents() : []); ?>
+    </section>
+</div>
+
+<?php if ($isSubmit): ?>
+    <section class="panel">
+        <h2>The code that ran</h2>
+<pre class="code-box">// 1. Discover: registers nothing
+$available = $mcpClient->listTools();
 
 // 2. Register only the ticked tools
 <?php if ($selected !== []): ?>
-$discovered = $agent-&gt;registerMcpServer($mcpClient, [<?php echo implode(', ', array_map(
-    fn(string $name) => "'" . $name . "'",
-    $selected
-)); ?>]);
+$discovered = $agent->registerMcpServer($mcpClient, [<?= e(implode(', ', array_map(fn(string $name) => "'" . $name . "'", $selected))) ?>]);
 <?php else: ?>
-// (nothing ticked — registerMcpServer() is skipped and the agent gets no tools)
+// (nothing ticked: registerMcpServer() is skipped and the agent gets no tools)
 $discovered = [];
 <?php endif; ?>
 
-// 3. Chat — the agent may now call only the tools above</pre>
-            <?php endif; ?>
-            <?php if ($isSubmit && $skippedTools !== []): ?>
-                <p style="color:#64748b; font-size:0.9rem;">
-                    Not registered this run (their schemas stay out of the payload):
-                    <?php foreach ($skippedTools as $skipped): ?>
-                        <code><?php echo htmlspecialchars($skipped); ?></code>
-                    <?php endforeach; ?>
-                </p>
-            <?php endif; ?>
-        </div>
-    </div>
-</body>
-</html>
+// 3. Chat: the agent may call only the tools above</pre>
+        <?php if ($skippedTools !== []): ?>
+            <p class="panel-note small">
+                Not registered this run, so their schemas stayed out of the request:
+                <?php foreach ($skippedTools as $skipped): ?>
+                    <code><?= e($skipped) ?></code>
+                <?php endforeach; ?>
+            </p>
+        <?php endif; ?>
+    </section>
+<?php endif; ?>
+
+<?php example_page_end(); ?>

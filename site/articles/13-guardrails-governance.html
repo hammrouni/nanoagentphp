@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Guardrails and Governance in PHP - Policy, Approval, Audit - NanoAgent</title>
+<meta name="description" content="Stop an AI agent from calling the wrong tool: stop lists, JSON Schema argument checks, a JSON policy engine with human approval, and a hash-chained audit log.">
+<link rel="canonical" href="https://hammrouni.github.io/nanoagentphp/articles/13-guardrails-governance.html">
+<link rel="icon" href="../assets/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #0a1622;
+    --ink-2: #101f30;
+    --ink-3: #071018;
+    --line: #4d7395;
+    --line-soft: rgba(77, 115, 149, 0.24);
+    --text: #e9eef4;
+    --text-dim: #8fa3b8;
+    --accent: #c99a4e;
+    --accent-bright: #ddb268;
+    --accent-dim: #9c763a;
+    --paper: #faf9f5;
+    --paper-text: #16324f;
+    --paper-dim: #6b7684;
+    --mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    --sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ease: cubic-bezier(0.2, 0.6, 0.3, 1);
+  }
+
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 520px at 82% -8%, rgba(77, 115, 149, 0.16), transparent 60%),
+      var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--accent-bright); }
+  a:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 3px; }
+
+  .masthead {
+    border-bottom: 1px solid var(--line-soft);
+    background: rgba(7, 16, 24, 0.55);
+    backdrop-filter: blur(6px);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .masthead .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 18px;
+    padding-bottom: 18px;
+    flex-wrap: wrap;
+  }
+
+  .masthead .mark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--text);
+  }
+
+  .masthead .mark img { display: block; }
+  .masthead .mark span { color: var(--text-dim); font-weight: 400; }
+
+  .masthead nav {
+    display: flex;
+    gap: 24px;
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+
+  .masthead nav a { color: var(--text-dim); text-decoration: none; }
+  .masthead nav a:hover { color: var(--accent-bright); }
+
+  main { padding: 56px 0; }
+  main .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  main .prose {
+    max-width: 680px;
+    margin: 0 auto;
+  }
+
+  h1 { font-family: var(--mono); font-size: 2rem; font-weight: 600; margin: 0 0 24px 0; }
+  h2 { font-family: var(--mono); font-size: 1.3rem; font-weight: 600; margin: 32px 0 16px 0; }
+  h3 { font-family: var(--mono); font-size: 1.1rem; font-weight: 600; margin: 24px 0 12px 0; }
+
+  p { margin: 16px 0; }
+  p:first-child { margin-top: 0; }
+
+  li { margin: 8px 0 8px 20px; }
+
+  code {
+    background: rgba(77, 115, 149, 0.15);
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-family: var(--mono);
+    font-size: 0.9em;
+  }
+
+  .code-frame {
+    border-radius: 5px;
+    overflow: hidden;
+    box-shadow: 0 14px 28px -16px rgba(0, 0, 0, 0.55);
+    margin: 24px 0;
+  }
+
+  .code-frame-bar {
+    background: var(--ink-2);
+    border-bottom: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+  }
+
+  .code-frame-bar .filename {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  .code-frame-bar .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+    display: inline-block;
+  }
+
+  .code-frame-bar .copy-btn {
+    background: none;
+    border: 1px solid var(--line-soft);
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 3px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .code-frame-bar .copy-btn:hover { border-color: var(--text-dim); color: var(--text); }
+
+  pre {
+    background: var(--paper);
+    color: var(--paper-text);
+    margin: 0;
+    padding: 20px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+
+  .cta-panel {
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 48px 32px;
+    background: linear-gradient(180deg, rgba(77, 115, 149, 0.07), transparent 70%);
+    text-align: center;
+    margin-top: 56px;
+  }
+
+  .cta-panel h2 { margin-top: 0; }
+
+  .install {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--paper);
+    color: var(--paper-text);
+    font-family: var(--mono);
+    font-size: 14px;
+    padding: 14px 18px;
+    border-radius: 4px;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 10px 24px -14px rgba(0, 0, 0, 0.6);
+    margin: 24px 0;
+  }
+
+  .copy-btn {
+    background: none;
+    border: 1px solid rgba(22, 50, 79, 0.18);
+    color: var(--paper-dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  .copy-btn:hover { border-color: var(--paper-dim); color: var(--paper-text); }
+
+  footer { padding: 32px 0 48px; border-top: 1px solid var(--line-soft); }
+
+  footer .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  footer a { color: var(--text-dim); }
+  footer a:hover { color: var(--text); }
+
+  @media (max-width: 620px) {
+    main { padding: 40px 0; }
+  }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="mark"><img src="../assets/logo-mark.png" alt="" width="30" height="30">NANOAGENT</div>
+    <nav>
+      <a href="../">Back to overview</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <article class="prose">
+      <h1>Guardrails and Governance in PHP - Policy, Approval, Audit</h1>
+<p>An agent with a <code>write_file</code> tool can write any file the model asks for. On a factory network that is not a feature. NanoAgent puts two gates in front of every tool call: <strong>guardrails</strong> (cheap, local checks) and <strong>governance</strong> (rules per role, with human approval and an audit trail).</p>
+<h2>Guardrails: refuse and validate</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='use NanoAgent\Guardrail\Guardrail;
+
+$agent-&gt;guard(
+    Guardrail::validateArguments()-&gt;alsoBlocking([&#039;shell&#039;, &#039;delete_file&#039;])
+);'>Copy</button>
+  </div>
+  <pre><code>use NanoAgent\Guardrail\Guardrail;
+
+$agent-&gt;guard(
+    Guardrail::validateArguments()-&gt;alsoBlocking([&#039;shell&#039;, &#039;delete_file&#039;])
+);</code></pre>
+</div>
+<p>A stop-listed tool never runs. Arguments that break the tool's JSON Schema (missing field, wrong type, extra property) never reach <code>execute()</code>. Either way the model gets a structured result such as <code>{"code":"invalid_arguments","field":"b",...}</code> and usually corrects itself on the next turn.</p>
+<h2>Governance: who may call what</h2>
+<p>Rules live in JSON. First match wins; anything that writes and matches no rule is denied.</p>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>policy.json</div>
+    <button class='copy-btn' data-copy='{
+  &quot;version&quot;: 1,
+  &quot;default&quot;: { &quot;read&quot;: &quot;allow&quot;, &quot;write&quot;: &quot;deny&quot;, &quot;unclassified&quot;: &quot;deny&quot; },
+  &quot;write_tools&quot;: [&quot;write_file&quot;],
+  &quot;rules&quot;: [
+    { &quot;id&quot;: &quot;docs-need-approval&quot;, &quot;roles&quot;: [&quot;editor&quot;], &quot;tools&quot;: [&quot;write_file&quot;],
+      &quot;effect&quot;: &quot;require-approval&quot;,
+      &quot;when&quot;: { &quot;source&quot;: &quot;args.path&quot;, &quot;op&quot;: &quot;matches&quot;, &quot;value&quot;: &quot;/docs/*&quot; } },
+    { &quot;id&quot;: &quot;no-other-writes&quot;, &quot;roles&quot;: [&quot;*&quot;], &quot;tools&quot;: [&quot;write_file&quot;],
+      &quot;effect&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;Only /docs may be written.&quot; }
+  ]
+}'>Copy</button>
+  </div>
+  <pre><code>{
+  &quot;version&quot;: 1,
+  &quot;default&quot;: { &quot;read&quot;: &quot;allow&quot;, &quot;write&quot;: &quot;deny&quot;, &quot;unclassified&quot;: &quot;deny&quot; },
+  &quot;write_tools&quot;: [&quot;write_file&quot;],
+  &quot;rules&quot;: [
+    { &quot;id&quot;: &quot;docs-need-approval&quot;, &quot;roles&quot;: [&quot;editor&quot;], &quot;tools&quot;: [&quot;write_file&quot;],
+      &quot;effect&quot;: &quot;require-approval&quot;,
+      &quot;when&quot;: { &quot;source&quot;: &quot;args.path&quot;, &quot;op&quot;: &quot;matches&quot;, &quot;value&quot;: &quot;/docs/*&quot; } },
+    { &quot;id&quot;: &quot;no-other-writes&quot;, &quot;roles&quot;: [&quot;*&quot;], &quot;tools&quot;: [&quot;write_file&quot;],
+      &quot;effect&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;Only /docs may be written.&quot; }
+  ]
+}</code></pre>
+</div>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='use NanoAgent\Governance\{PolicyEngine, ApprovalService, ApprovalRequest, AuditLog};
+
+$agent-&gt;setRunContext(&#039;acme&#039;, $sessionId, roles: [&#039;editor&#039;], principalId: $userId);
+$agent-&gt;setGovernance(
+    PolicyEngine::fromFile(__DIR__ . &#039;/policy.json&#039;),
+    new ApprovalService(fn(ApprovalRequest $r) =&gt; $approvals-&gt;ask($r)) // your UI, Slack, ...
+);
+$agent-&gt;setAuditLog($audit = new AuditLog());'>Copy</button>
+  </div>
+  <pre><code>use NanoAgent\Governance\{PolicyEngine, ApprovalService, ApprovalRequest, AuditLog};
+
+$agent-&gt;setRunContext(&#039;acme&#039;, $sessionId, roles: [&#039;editor&#039;], principalId: $userId);
+$agent-&gt;setGovernance(
+    PolicyEngine::fromFile(__DIR__ . &#039;/policy.json&#039;),
+    new ApprovalService(fn(ApprovalRequest $r) =&gt; $approvals-&gt;ask($r)) // your UI, Slack, ...
+);
+$agent-&gt;setAuditLog($audit = new AuditLog());</code></pre>
+</div>
+<p>When the model asks for three calls - read a doc, write a doc, write <code>/etc/passwd</code> - the read runs, the doc write waits for a human, and the third is refused with a <code>tool_denied</code> result naming rule <code>no-other-writes</code>.</p>
+<h2>An audit log you can check</h2>
+<p>Every decision, approval and denial is appended to <code>AuditLog</code>. Each entry carries the hash of the previous one, so editing any entry breaks the chain:</p>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='$audit-&gt;verify();                    // true
+$entries = $audit-&gt;export();          // store these anywhere
+$entries[1][&#039;payload&#039;][&#039;effect&#039;] = &#039;allow&#039;;
+AuditLog::verifyEntries($entries);    // false - tampering detected'>Copy</button>
+  </div>
+  <pre><code>$audit-&gt;verify();                    // true
+$entries = $audit-&gt;export();          // store these anywhere
+$entries[1][&#039;payload&#039;][&#039;effect&#039;] = &#039;allow&#039;;
+AuditLog::verifyEntries($entries);    // false - tampering detected</code></pre>
+</div>
+<p>See it work: open <code>examples/guardrails.php</code> (a file assistant with dangerous tools blocked) and <code>examples/governance.php</code> (a docs agent with roles, a two-step approval and the audit log) in a browser.</p>
+
+      <div class="cta-panel">
+        <h2>Ready to ship an agent?</h2>
+        <div class="install">
+          <span style="color: var(--accent-dim);">$</span>
+          <code>composer require hammrouni/nanoagent</code>
+          <button class="copy-btn" data-copy="composer require hammrouni/nanoagent">Copy</button>
+        </div>
+        <p style="color: var(--text-dim); font-size: 14px; margin-top: 24px;">
+          MIT, zero dependencies. <a href="../">Explore the full series</a> - each article teaches one pattern.
+        </p>
+        <p style="color: var(--text-dim); font-size: 14px; margin: 16px 0 0;">
+          <strong><a href="../subscribe/">Get each new article by email</a></strong> - one per publish day + the 12-part cheatsheet when it drops.
+        </p>
+      </div>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>&copy; 2024 Khaled Hammrouni. MIT licensed.</div>
+    <div><a href="https://github.com/hammrouni/nanoagentphp">GitHub</a></div>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const text = btn.dataset.copy;
+    navigator.clipboard.writeText(text).then(() => {
+      btn.classList.add('copied');
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.textContent = 'Copy';
+      }, 2000);
+    });
+  });
+});
+</script>
+
+</body>
+</html>

@@ -7,6 +7,7 @@ namespace NanoAgent\Providers;
 use NanoAgent\Contracts\Provider;
 use NanoAgent\Exceptions\ProviderException;
 use NanoAgent\Utils\HttpClient;
+use NanoAgent\Usage\UsageNormalizer;
 
 /**
  * Provider implementation for the Anthropic Claude API.
@@ -130,6 +131,7 @@ class Anthropic implements Provider
         return [
             'content' => $content,
             'tool_calls' => empty($toolCalls) ? null : $toolCalls,
+            'usage' => UsageNormalizer::fromAnthropic($data['usage'] ?? null),
         ];
     }
 

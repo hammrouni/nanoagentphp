@@ -1,21 +1,20 @@
 <?php
 
 /**
- * NanoAgent Multi-Provider Web Example
- * 
- * Demonstrates the library's ability to switch between different AI providers
- * programmatically. This script runs a connectivity test against multiple 
- * configured providers and displays the results.
+ * NanoAgent multi-provider.
+ *
+ * The same request sent to several providers through the same Agent API:
+ * only the 'llm' array changes. Providers without an API key are skipped.
  */
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/../NanoAgent/autoloader.php';
+require_once __DIR__ . '/components/layout.php';
 
 use NanoAgent\Agent;
 
-// 1. Configuration Setup
-// Loads default values from the central configuration file.
+// 1. Configuration: defaults from the central configuration file.
 $configFile = __DIR__ . '/../NanoAgent/config.php';
 $defaultConfig = file_exists($configFile) ? require $configFile : [];
 
@@ -23,104 +22,128 @@ $apiKey   = $defaultConfig['api_key']  ?? '';
 $provider = $defaultConfig['provider'] ?? 'groq';
 $model    = $defaultConfig['model']    ?? 'llama-3.3-70b-versatile';
 
+$configuredLlm = ['provider' => $provider, 'model' => $model, 'api_key' => $apiKey ?: 'demo-key']
+    + array_intersect_key($defaultConfig, array_flip(['base_url', 'options']));
+
 /**
- * Define a set of provider configurations to test.
- * This demonstrates how easy it is to target different platforms using the same API.
+ * The provider configurations to compare. Targeting another platform is a
+ * different 'llm' array; the Agent code stays the same.
  */
 $configs = [
     'Mock' => [
         'llm' => ['provider' => 'mock', 'model' => 'test-model', 'api_key' => 'mock-key'],
-        'description' => 'Local internal mock provider for offline development.'
+        'description' => 'Local mock provider for offline development and tests.',
     ],
-    'Groq' => [
-        'llm' => ['provider' => $provider, 'model' => $model, 'api_key' => $apiKey ?: 'demo-key'],
-        'description' => 'High-performance inference using the configured default.'
+    'Configured (' . example_provider_name($provider) . ')' => [
+        'llm' => $configuredLlm,
+        'description' => 'Your default provider from NanoAgent/config.php.',
     ],
     'OpenAI' => [
         'llm' => ['provider' => 'openai', 'model' => 'gpt-4o', 'api_key' => getenv('OPENAI_API_KEY') ?: ''],
-        'description' => 'Standard commercial provider (requires OPENAI_API_KEY envoy).'
-    ]
+        'description' => 'Needs the OPENAI_API_KEY environment variable.',
+    ],
 ];
 
+$prompt = trim((string) ($_POST['prompt'] ?? 'Verify connection.'));
 $results = [];
 
-// 2. Execution Loop
-// Iterate through each configuration and attempt a simple "Hello" request.
-foreach ($configs as $name => $config) {
-    $result = [
-        'name'     => $name, 
-        'desc'     => $config['description'], 
-        'status'   => 'Pending', 
-        'response' => '', 
-        'cls'      => ''
-    ];
-    
-    // Check if a valid API Key is present for non-mock providers.
-    if ($name !== 'Mock' && (empty($config['llm']['api_key']) || $config['llm']['api_key'] === 'demo-key')) {
-        $result['status']   = 'Skipped';
-        $result['response'] = 'No valid API Key detected for this provider.';
-        $result['cls']      = 'skipped';
-    } else {
-        try {
-            // Instantiate a temporary agent for each provider test.
-            $agent = new Agent(
-                llm: $config['llm'],
-                systemPrompt: "You are testing the $name provider. Reply with a short message identifying yourself."
-            );
-            $response = $agent->chat("Verify connection.");
-            
-            $result['status']   = 'Success';
-            $result['response'] = $response;
-            $result['cls']      = 'success';
-        } catch (Throwable $e) {
-            $result['status']   = 'Error';
-            $result['response'] = $e->getMessage();
-            $result['cls']      = 'error';
+// 2. On submit, send the same prompt to each provider.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $prompt !== '') {
+    foreach ($configs as $name => $config) {
+        $result = [
+            'name'     => $name,
+            'desc'     => $config['description'],
+            'model'    => $config['llm']['model'],
+            'status'   => 'Pending',
+            'response' => '',
+            'cls'      => '',
+            'ms'       => null,
+            'tokens'   => null,
+        ];
+
+        // Skip non-mock providers without a usable API key.
+        if ($name !== 'Mock' && (empty($config['llm']['api_key']) || $config['llm']['api_key'] === 'demo-key')) {
+            $result['status']   = 'Skipped';
+            $result['response'] = 'No API key for this provider, so it was not called.';
+            $result['cls']      = 'skipped';
+        } else {
+            try {
+                // A temporary agent per provider: same code, different 'llm'.
+                $agent = new Agent(
+                    llm: $config['llm'],
+                    systemPrompt: "You are testing the $name provider. Reply with a short message identifying yourself."
+                );
+                $agent->enableActivityLogging();
+                $started = microtime(true);
+                $response = $agent->chat($prompt);
+
+                $result['ms']       = (int) round((microtime(true) - $started) * 1000);
+                $result['status']   = 'Answered';
+                $result['response'] = $response;
+                $result['cls']      = 'success';
+                foreach ($agent->getActivityEvents() as $event) {
+                    if ($event['event'] === 'usage' && $event['data'] instanceof \NanoAgent\Usage\UsageEntry) {
+                        $result['tokens'] = ($result['tokens'] ?? 0) + $event['data']->totalTokens;
+                    }
+                }
+            } catch (Throwable $e) {
+                $result['status']   = 'Error';
+                $result['response'] = $e->getMessage();
+                $result['cls']      = 'error';
+            }
         }
+        $results[] = $result;
     }
-    $results[] = $result;
 }
 
-// 3. Prepare Global Component Data
-// Initialize a display agent for the common configuration header component.
-try {
-    $localLlmConfig = ['provider' => $provider, 'model' => $model, 'api_key' => $apiKey];
-    $agent = new Agent(llm: $localLlmConfig);
-} catch (\Throwable $e) {
-    // Silently fail, header component handles missing agents gracefully.
-}
-
+example_page_start(
+    'Multi-provider',
+    'One prompt, several providers. Switching provider is a different llm array; the Agent code does not change.',
+    $configuredLlm
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Multi-Provider Example - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>Multi-Provider Example</h1>
-            <p>Switch between different AI providers programmatically.</p>
-        </div>
 
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
-
-        <div class="card-grid">
-            <?php foreach ($results as $res): ?>
-                <div class="card">
-                    <h2>
-                        <?php echo htmlspecialchars($res['name']); ?>
-                        <span class="status-badge <?php echo $res['cls']; ?>"><?php echo $res['status']; ?></span>
-                    </h2>
-                    <p><?php echo htmlspecialchars($res['desc']); ?></p>
-                    <div class="response-box"><?php echo htmlspecialchars($res['response']); ?></div>
-                </div>
-            <?php endforeach; ?>
-        </div>
+<form method="post" class="panel panel-request">
+    <h2>Your request</h2>
+    <div class="input-group">
+        <input type="text" name="prompt" value="<?= e($prompt) ?>" aria-label="Prompt" required>
+        <button type="submit">Send to all providers</button>
     </div>
-</body>
-</html>
+    <p class="panel-note">Sent to <?= e(implode(', ', array_keys($configs))) ?>. Providers without an API key are skipped.</p>
+</form>
+
+<?php if ($results === []): ?>
+    <div class="card-grid">
+        <?php foreach ($configs as $name => $config): ?>
+            <section class="panel">
+                <h2><?= e($name) ?></h2>
+                <p class="muted small"><?= e($config['description']) ?></p>
+                <p class="small">Model <code><?= e($config['llm']['model']) ?></code></p>
+            </section>
+        <?php endforeach; ?>
+    </div>
+<?php else: ?>
+    <div class="card-grid">
+        <?php foreach ($results as $res): ?>
+            <section class="panel">
+                <h2><?= e($res['name']) ?></h2>
+                <p>
+                    <span class="status-badge <?= e($res['cls']) ?>"><?= e($res['status']) ?></span>
+                    <?php if ($res['ms'] !== null): ?>
+                        <span class="muted small"><?= e(number_format($res['ms'])) ?> ms<?= $res['tokens'] !== null ? ', ' . e(number_format($res['tokens'])) . ' tokens' : '' ?></span>
+                    <?php endif; ?>
+                </p>
+                <p class="muted small"><?= e($res['desc']) ?> Model <code><?= e($res['model']) ?></code></p>
+                <?php if ($res['cls'] === 'success'): ?>
+                    <?= example_markdown($res['response']) ?>
+                <?php elseif ($res['cls'] === 'error'): ?>
+                    <div class="error-box"><?= e($res['response']) ?></div>
+                <?php else: ?>
+                    <p class="answer-empty"><?= e($res['response']) ?></p>
+                <?php endif; ?>
+            </section>
+        <?php endforeach; ?>
+    </div>
+<?php endif; ?>
+
+<?php example_page_end(); ?>

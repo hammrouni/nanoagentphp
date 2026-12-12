@@ -7,6 +7,7 @@ namespace NanoAgent\Providers;
 use NanoAgent\Contracts\Provider;
 use NanoAgent\Exceptions\ProviderException;
 use NanoAgent\Utils\HttpClient;
+use NanoAgent\Usage\UsageNormalizer;
 
 /**
  * Base implementation for providers exposing an OpenAI-compatible
@@ -112,6 +113,7 @@ abstract class OpenAICompatibleProvider implements Provider
         return [
             'content' => $choice['content'] ?? '',
             'tool_calls' => $choice['tool_calls'] ?? null,
+            'usage' => UsageNormalizer::fromOpenAi($data['usage'] ?? null),
         ];
     }
 
@@ -143,8 +145,9 @@ abstract class OpenAICompatibleProvider implements Provider
         $fullContent = '';
         $buffer = '';
         $toolCallsByIndex = [];
+        $usage = null;
 
-        $this->client->stream($this->endpoint(), $this->headers(), $body, function ($chunk) use ($onToken, &$fullContent, &$buffer, &$toolCallsByIndex) {
+        $this->client->stream($this->endpoint(), $this->headers(), $body, function ($chunk) use ($onToken, &$fullContent, &$buffer, &$toolCallsByIndex, &$usage) {
             $buffer .= $chunk;
 
             // SSE events are separated by double newlines.
@@ -161,9 +164,15 @@ abstract class OpenAICompatibleProvider implements Provider
                     }
 
                     $data = json_decode($json, true);
+                    // With include_usage, the final chunk carries 'usage' and an empty 'choices'.
+                    if (isset($data['usage'])) {
+                        $usage = $data['usage'];
+                    }
                     $delta = $data['choices'][0]['delta'] ?? [];
 
-                    if (isset($delta['content'])) {
+                    // Some servers send keep-alive / role-only chunks with an empty
+                    // content string; only real text reaches the token callback.
+                    if (isset($delta['content']) && is_string($delta['content']) && $delta['content'] !== '') {
                         $content = $delta['content'];
                         $fullContent .= $content;
                         $onToken($content);
@@ -207,6 +216,9 @@ abstract class OpenAICompatibleProvider implements Provider
         return [
             'content' => $fullContent,
             'tool_calls' => empty($toolCalls) ? null : $toolCalls,
+            // OpenAI only includes usage in a stream when 'stream_options.include_usage'
+            // is set; without it the field is absent and the turn is accounted as zero.
+            'usage' => UsageNormalizer::fromOpenAi($usage),
         ];
     }
 }

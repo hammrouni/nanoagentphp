@@ -37,9 +37,38 @@ NanoAgent is that library. It is deliberately **lightweight and local-first**: o
 
 * **⚡ One config array, any provider.** OpenAI, Groq, Anthropic, DeepSeek, OpenRouter - or any OpenAI-compatible endpoint, including a **local** model server. Swap in one line.
 * **🛠️ Tool-first architecture.** Map plain PHP functions as tools the agent calls - your database, your APIs, your device telemetry.
-* **🔌 MCP support.** Register any Model Context Protocol server (Streamable HTTP); its tools behave exactly like your local ones - and you can allowlist which ones to register.
+* **🔌 MCP compatible.** Works with any Model Context Protocol server (Streamable HTTP). Register remote tools alongside your local ones with full allowlisting - complementary to, not competing with, the official [MCP PHP SDK](https://github.com/modelcontextprotocol/php-sdk).
 * **🧠 Persistent memory.** Conversations survive across requests via pluggable drivers: files, SQLite, MySQL, PostgreSQL, or your own.
+* **💰 Cost accounting.** Each provider response's token usage is logged per turn, rolled up per session with `Agent::usage()`, and priced from a built-in, editable rate table. Providers that omit usage fields are accounted as zero, never fabricated.
+* **🛡️ Guardrails and governance.** Stop lists, JSON Schema argument checks, a JSON policy engine with human approval, and a hash-chained audit log - every tool call is checked before it runs.
+* **🧩 Middleware.** Opt-in interceptors for retry with backoff, fallback to a backup provider, rate limiting, response caching, token/cost budgets, PII scrubbing and logging; write your own in a few lines.
+* **🏢 Multi-tenant by design.** Run context per tenant/session/principal, tenant-scoped memory, and loop limits (iterations, tool calls, deadline).
+* **📡 SSE-ready streaming.** `streamSSE()` yields typed token/tool/done events for browsers.
 * **💎 Minimal footprint.** One package, no hidden magic, easy to audit.
+
+
+## How it works
+
+```
++--------------+     +--------------+     +------------------+     +--------------+
+|  Your PHP    |     |    Agent     |     |   Interceptors   |     |   Provider   |
+| application  |---->| (NanoAgent)  |---->| retry/budget/PII |---->|  (LLM API)   |
++--------------+     +------+-------+     +------------------+     +--------------+
+                            |
+          +-----------------+------------------+
+          |                 |                  |
+   +------+-------+  +------+-------+  +-------+--------+
+   |    Tools     |  |    Memory    |  |  Governance    |
+   | (PHP funcs,  |  | (File/SQL/.. |  | policy, guard, |
+   |  MCP)        |  |  per tenant) |  | approval, audit|
+   +--------------+  +--------------+  +----------------+
+```
+
+`Agent` orchestrates the loop: it assembles the prompt from your system prompt + context + history,
+sends it to the `Provider`, executes any tool calls the model requests, and feeds results back
+until the model returns a final answer. `Memory` loads and persists conversation history between
+requests. `Tools` are plain PHP functions you register - they run in your process with your
+privileges.
 
 ## 🚀 Quick Start
 
@@ -69,6 +98,8 @@ $agent = new Agent(llm: [
 
 echo $agent->chat('Explain what NanoAgent does, in one sentence.');
 ```
+
+> **See it in action:** the `examples/` directory has runnable demos - open `examples/chat.php` in a browser for a live tool-calling + memory demo. A short GIF walkthrough will land here in the next release.
 
 Or load the array from a file (see `NanoAgent/config.php.example`):
 ```php
@@ -165,6 +196,219 @@ $agent->setMemory(new PdoMemory($existingPdo), $sessionId); // creates `nanoagen
 See the [PdoMemory guide](docs/pdo-memory.md) for MySQL/PostgreSQL connections, table schemas and cleanup.
 Need another backend (Redis, a framework cache, Eloquent)? Implement `NanoAgent\Contracts\Memory`: `load()`, `save()`, `clear()`.
 
+## 💰 Cost accounting
+
+Every provider response is accounted: tokens the provider reported (zero when it reported none) are priced and added to a per-session roll-up. Nothing is guessed - a provider that omits `usage` yields zeros, an unknown model costs `0.0`, and tokens are still counted.
+
+```php
+$agent->chat('Summarise this document');
+$agent->chat('Now translate it');
+
+$usage = $agent->usage();               // NanoAgent\Usage\SessionUsage
+echo $usage->inputTokens;                // int   - prompt tokens across all responses
+echo $usage->outputTokens;               // int   - completion tokens
+echo $usage->totalTokens;                // int   - the provider's total when it sent one, else in + out
+echo $usage->estimatedCost;             // float - USD, from the rate table
+echo $usage;                             // "Tokens: 902 input, 132 output, 1034 total | Cost: $0.003575"
+print_r($usage->toArray());              // ['inputTokens' => ..., 'outputTokens' => ..., 'totalTokens' => ..., 'estimatedCost' => ...]
+```
+
+A tool-calling loop counts every provider round-trip inside it. The roll-up lives in memory on the Agent and is **not** written to the memory driver; `resetUsage()` zeroes it.
+
+### Rate table
+
+Costs come from `NanoAgent\Usage\RateTable` (USD per 1K tokens). The built-in table covers the default models of each provider; edit it at runtime or pass your own:
+
+```php
+$agent->rateTable()->setRate('my-finetune', inputCost: 0.001, outputCost: 0.002);
+$agent->rateTable()->removeRate('gpt-4o');
+
+// Your own table instead of the built-in one:
+$agent = new Agent($llm, rateTable: new RateTable(['my-finetune' => ['input' => 0.001, 'output' => 0.002]]));
+
+// Disable pricing entirely (tokens are still counted):
+$agent = new Agent($llm, rateTable: new RateTable([]));
+```
+
+### Per-turn log entries
+
+With activity logging on, each response appends a structured `usage` event carrying a `NanoAgent\Usage\UsageEntry` (`promptTokens`, `completionTokens`, `totalTokens`, `estimatedCost`, `model`, `provider`, `timestamp`) to the `ActivityLogger`:
+
+```php
+$agent->enableActivityLogging();
+$agent->chat('Hi');
+print_r($agent->getActivityLog());
+// [0] => "💰 Usage: 142 in / 28 out / 170 total tokens on gpt-4o (OpenAI) — est. $0.000635"
+```
+
+For the raw events instead of formatted lines, `$agent->getActivityEvents()` returns every entry in order as `['event' => ..., 'data' => ..., 'timestamp' => ...]`: `message.user`, `request.start` / `request.end`, `usage`, `tool.execute` (name and arguments), `tool.result` (output), `memory.*`. The examples build their step-by-step timeline from it.
+
+A custom handler set with `setEventHandler()` receives the same `('usage', UsageEntry)` event. Providers surface normalized counts on the response as `$response['usage']` (`prompt_tokens`, `completion_tokens`, `total_tokens`), which is also what `BudgetStopInterceptor` reads.
+
+For a hard stop priced the same way, give `BudgetStopInterceptor` the same table: `new BudgetStopInterceptor(maxCostUsd: 0.50, rateTable: $agent->rateTable(), model: 'gpt-4o')` (see [Middleware](#-middleware-interceptors)). A response served from `ResponseCacheInterceptor` reports zero usage; one served by `FallbackInterceptor` is priced at the backup's model.
+
+Streaming note: OpenAI-compatible APIs only include `usage` in a stream when `stream_options.include_usage` is set - add it via the provider `options` if you want streamed turns priced.
+
+## 📡 Typed streaming for SSE
+
+`stream()` pushes raw text into a callback. `streamSSE()` is an opt-in generator that yields typed `StreamEvent`s (`token`, `tool` with `start`/`end` phases, and one final `done`) so a browser can dispatch on `type`:
+
+```php
+header('Content-Type: text/event-stream');
+foreach ($agent->streamSSE($_GET['q']) as $event) {
+    echo 'data: ' . json_encode($event->toArray()) . "\n\n";
+    flush();
+}
+```
+
+Event schema, ordering rules and a browser consumer: [SSE framing guide](docs/sse-framing.md).
+
+## 🧩 Middleware (interceptors)
+
+Wrap every provider call and tool batch with `Agent::middleware()`. Each interceptor can change the request, answer it itself, retry it, or stop the run. Middleware is opt-in: with none registered, the Agent behaves exactly as before.
+
+| Interceptor | What it does |
+| --- | --- |
+| `RetryInterceptor` | Retries a `ProviderException` (timeout, 429, 5xx) with exponential backoff and jitter. |
+| `FallbackInterceptor` | When the primary fails, sends the same request to backup providers, in order. |
+| `RateLimitInterceptor` | Keeps requests and/or tokens under a per-window limit; waits for room, or throws a 429 `ProviderException`. |
+| `ResponseCacheInterceptor` | Answers identical requests from a cache (in-memory or any PSR-16 store). A hit costs zero tokens. |
+| `BudgetStopInterceptor` | Stops the run once a token or dollar cap is reached. Prices with the `RateTable`, like `usage()`. |
+| `PiiScrubInterceptor` | Redacts personal data (regex) from outgoing messages and tool arguments. |
+| `LoggingInterceptor` | One log line per model call and tool batch: duration, tokens, tools, errors. PSR-3 or a callable. |
+
+First registered = outermost: it sees the request first and the response last. A good default order:
+
+```php
+use NanoAgent\Interceptors\{PiiScrubInterceptor, LoggingInterceptor, ResponseCacheInterceptor,
+    BudgetStopInterceptor, FallbackInterceptor, RetryInterceptor, RateLimitInterceptor};
+use NanoAgent\Providers\Groq;
+
+$agent->middleware(
+    new PiiScrubInterceptor(['/\b\d{3}-\d{2}-\d{4}\b/' => '[SSN]']),  // 1. nothing below sees raw PII
+    new LoggingInterceptor($psr3Logger),                         // 2. logs every call, cache hits included
+    new ResponseCacheInterceptor(ttlSeconds: 3600),              // 3. a hit stops here: no budget, quota or network
+    new BudgetStopInterceptor(maxCostUsd: 0.50, rateTable: $agent->rateTable(), model: 'gpt-4o'), // 4. hard $ cap
+    new FallbackInterceptor([new Groq($groqKey)]),               // 5. primary failed for good: use the backup
+    new RetryInterceptor(maxRetries: 2, baseDelayMs: 500),       // 6. retry the primary first
+    new RateLimitInterceptor(maxRequests: 60, maxTokens: 100000) // 7. every real attempt counts (per minute)
+);
+```
+
+Use only the ones you need; the order above still applies to the subset.
+
+**Fallback.** Backups are tried in order on a `ProviderException` (pass `shouldFallback:` to choose which errors). The answer is tagged with the backup's model, so `usage()` prices it at that model's rate. Backups are called directly: interceptors registered *after* `FallbackInterceptor` don't run for them, so register `PiiScrubInterceptor` *before* it.
+
+**Rate limit.** `perSeconds` sets the window (default 60), `maxWaitSeconds` how long a call may wait (default 60; `0` = throw at once). The counter lives in the interceptor, so it limits one PHP process (CLI script, worker, queue consumer). It does not coordinate separate web requests; use a gateway or Redis-based limiter for that.
+
+**Cache.** The key is a hash of the exact messages and tool definitions. The model is not part of it, so give each model its own `keyPrefix` when they share a store. The default store lives for one process; pass a PSR-16 cache to share answers across requests:
+
+```php
+new ResponseCacheInterceptor($psr16Cache, ttlSeconds: 3600, keyPrefix: 'gpt4o.', cacheToolCalls: true);
+```
+
+A hit returns `usage` of zero and `cached: true`; on `stream()` the cached text goes to your callback in one chunk. Only cache when the same input may get the same answer.
+
+**Budget.** `maxTokens`, `maxCostUsd`, or both. The check runs before each model call and tool batch: the response that crosses the cap is still delivered and counted in `usage()`, then nothing new is spent (`isExceeded()` tells you in advance). For dollars, pass `rateTable:` and `model:` to price input and output tokens like `Agent::usage()`; `costPer1kTokens:` is a flat rate used when no table rate applies. One instance is one budget; share it between agents for a shared cap, `reset()` to start over.
+
+**Logging.** Content (messages, answers, tool arguments) is logged only with `logContent: true`, cut to `maxContentLength` characters. Failures are logged at `error` and rethrown unchanged.
+
+**Your own.** Implement `NanoAgent\Contracts\Interceptor` (`onSend`, `onStream`, `onRunToolCalls`). Call `$next()` to continue with the same arguments, or `$next(...$changed)` to replace them downstream.
+
+Caveats: a retried or fallen-back `stream()` call replays tokens already sent to your callback; `PiiScrubInterceptor` also scrubs the arguments your tools receive; `onRunToolCalls` cannot see tool results.
+
+Working example: [examples/middleware.php](examples/middleware.php) · site article: [Middleware for PHP AI Agents](https://hammrouni.github.io/nanoagentphp/articles/12-middleware.html).
+
+## 🛡️ Guardrails
+
+Refuse dangerous tools and validate arguments against each tool's JSON Schema **before** `execute()` runs. A refused call is fed back to the model as a structured error, so it can correct itself.
+
+```php
+use NanoAgent\Guardrail\Guardrail;
+
+$agent->guard(Guardrail::validateArguments()->alsoBlocking(['shell', 'delete_file']));
+```
+
+`Guardrail::none()`, `Guardrail::withStopList([...])` and `Guardrail::validateArguments()` are the starting points; `alsoBlocking()` / `alsoValidating()` combine them. See [examples/guardrails.php](examples/guardrails.php).
+
+## 🏛️ Governance: policy, approvals, audit
+
+For agents that act on real systems, put every tool call through a rule engine. Rules come from a JSON file (first match wins; deny by default for write and unknown tools); effects are `allow`, `deny` or `require-approval`.
+
+```php
+use NanoAgent\Governance\{PolicyEngine, ApprovalService, ApprovalRequest, AuditLog};
+
+$agent->setRunContext(tenantId: 'acme', sessionId: $sessionId, roles: ['editor'], principalId: $userId);
+$agent->setGovernance(
+    PolicyEngine::fromFile(__DIR__ . '/policy.json'),
+    new ApprovalService(fn(ApprovalRequest $r) => askHumanToApprove($r)) // block-and-callback
+);
+$agent->setAuditLog($audit = new AuditLog());
+
+$agent->chat('Update /docs/guide.md');
+$audit->verify();   // hash chain intact?
+$audit->export();   // entries with prevHash/hash, for external storage
+```
+
+Rules match on `roles`, `tools` (wildcards such as `mcp:*`) and optional `when` conditions over `args.*` and `ctx.*` (`eq`, `neq`, `in`, `not_in`, `contains`, `gt`/`gte`/`lt`/`lte`, `matches`, `exists`, combined with `all`, `any` and `not`). A sample lives in [`NanoAgent/Governance/policy.json`](NanoAgent/Governance/policy.json). Denied calls never execute; the model receives a `tool_denied` result naming the rule.
+
+## 🏢 Multi-tenant runs and loop limits
+
+`setRunContext()` scopes an Agent to a tenant, session and principal. Any memory driver is wrapped in `TenantScopedMemory`, so two tenants sharing one database (or one session id) never see each other's history. Calling it again with another tenant re-scopes the store and reloads history from that tenant's key.
+
+```php
+use NanoAgent\Harness\Context\LoopLimits;
+
+$agent->setRunContext('acme', 'chat-42', runId: null, traceId: $requestId);
+$agent->setMemory(new PdoMemory($pdo), 'chat-42');           // stored under a tenant-scoped key
+$agent->setLoopLimits(new LoopLimits(maxIterations: 8, maxProviderCalls: 8, maxToolCalls: 20, deadline: microtime(true) + 30));
+```
+
+`LoopLimits` complements `setMaxIterations()`: it also caps tool calls and wall-clock time, and throws `AgentException` naming the limit that tripped.
+
+## 🔗 Multi-agent chains
+
+`Orchestrator::run()` runs agents in order, feeding each one's output to the next:
+
+```php
+use NanoAgent\Orchestrator;
+
+$result = Orchestrator::run([$researcher, $writer], 'Solar power in 2026', [
+    'input_prefixes' => [1 => "Write a short post based on these facts:\n\n"],
+]);
+echo $result['final_output'];   // $result['results'] has every agent's output
+```
+
+## 🔎 Embeddings and vector search
+
+A dependency-free building block for small RAG setups:
+
+```php
+use NanoAgent\Embedding\{OpenAIEmbedder, CosineSimilarityIndex};
+
+$embedder = new OpenAIEmbedder('https://api.openai.com/v1/embeddings', getenv('OPENAI_API_KEY'));
+$index = new CosineSimilarityIndex();
+foreach ($docs as $id => $text) {
+    $index->add($id, $embedder->embed($text));
+}
+$hits = $index->topK($embedder->embed('How do I reset the PLC?'), 3);
+```
+
+Works with any OpenAI-compatible `/embeddings` endpoint, including local ones (Ollama, LM Studio). The index is in-memory; use a vector database for large corpora. See [examples/knowledge_base_search.php](examples/knowledge_base_search.php).
+
+## 🧪 Harness building blocks (experimental)
+
+`NanoAgent\Harness` holds the pieces around the agent loop: who a run is for, fitting history into a token budget, loading tools as plugins, recording what happened, and testing offline. Only `LoopLimits` is used by `Agent` today; the rest you wire in with a few lines, and their API may change.
+
+* `Context\DefaultContextAssembler` - validates run input into a `RunContext` and trims history to a token budget shared with the prompt (system and pinned messages kept, tool requests and results dropped together).
+* `Context\LoopLimits` - caps on iterations, provider calls, tool calls and time (`Agent::setLoopLimits()`).
+* `Provider\ReplayProvider` - scripted responses for deterministic tests; records every request.
+* `Trace\Trace` - ordered events stamped with tenant/session/run identity; feed it from `setEventHandler()`.
+* `Plugin\PluginKernel` - loads plugin folders from `plugin.json` manifests in dependency order, all or nothing.
+* `Middleware\MiddlewarePipeline` - a generic middleware chain for your own steps (not the agent's interceptors).
+
+Full guide with recipes: [docs/harness.md](docs/harness.md) · site article: [The NanoAgent Harness](https://hammrouni.github.io/nanoagentphp/articles/16-harness.html) · working example: [examples/harness.php](examples/harness.php).
+
 ## 📂 Examples
 
 The `examples/` directory has runnable demos (open `examples/index.php` in a browser or run any file with `php`):
@@ -177,12 +421,19 @@ The `examples/` directory has runnable demos (open `examples/index.php` in a bro
 | **[Structured Output](examples/structured_output.php)** | Extract JSON from unstructured text. |
 | **[Knowledge Base](examples/knowledge_base_search.php)** | RAG: ask questions against private documents. |
 | **[Streaming](examples/streaming.php)** | Real-time token streaming (SSE). |
-| **[Agent Chain](examples/agent_chain.php)** | Multi-agent workflow (Researcher feeds Writer). |
+| **[SSE Framing](examples/sse_framing.php)** | Typed `token` / `tool` / `done` events from `streamSSE()` with a JS consumer. |
+| **[Agent Chain](examples/agent_chain.php)** | Multi-agent workflow (Researcher feeds Writer), via `Orchestrator::run()`. |
 | **[Multi-Tool](examples/multi_tool_workflow.php)** | Orchestrate several tools for one request. |
 | **[MCP Tools](examples/mcp_tools.php)** | Discover a remote MCP server's tools and allowlist which ones to register. |
 | **[Multi-Provider](examples/multi_provider.php)** | Switch providers programmatically. |
 | **[API Integration](examples/api_integration.php)** | Fetch data from external APIs. |
 | **[Advanced Tools](examples/advanced_tools.php)** | Multi-step tool use with simulated DB state. |
+| **[Cost Accounting](examples/cost_accounting_demo.php)** | Chat that shows the tokens and cost of every answer and a running total; enter your model's price if it is not in the rate table. CLI version: [cost_accounting.php](examples/cost_accounting.php). |
+| **[Guardrails](examples/guardrails.php)** | File assistant on a sandbox: dangerous tools stop-listed, arguments validated against JSON Schema; toggle the guards to compare. |
+| **[Middleware](examples/middleware.php)** | Support assistant behind a toggleable middleware stack (PII scrub, logging, file cache, session budget, fallback, retry, rate limit) with a simulated outage and a custom interceptor. |
+| **[Governance](examples/governance.php)** | Docs agent with roles: policy decisions per tool call, a two-step human approval, and a hash-chained audit log with tamper check. |
+| **[Multi-Tenant](examples/multi_tenant.php)** | Two tenants chat on one shared `FileMemory` store and the same session id without seeing each other; `LoopLimits` stops a runaway device-ping loop. |
+| **[Harness](examples/harness.php)** | Plant assistant: plugin-loaded tool, history trimmed to a token budget with pinned notes, loop limits and a trace of every run. |
 
 ## Supported Providers
 
@@ -197,31 +448,7 @@ Every provider below is covered by the automated test suite (see the CI badge). 
 
 ## Changelog
 
-### 0.6.0
-1. MCP allowlist: `registerMcpServer($client, ['tool_a'])` registers only the tools you name. Every registered tool ships its JSON Schema on every turn, so this is how you keep a large server's cost down. Unknown names are ignored, not an error.
-2. Calling `registerMcpServer()` again on the same client now reconciles instead of duplicating: tools dropped from the allowlist are removed from the agent, kept ones are untouched, and locally registered tools are never affected.
-
-### 0.5.0
-1. Persistent memory: `Agent::setMemory()` keeps conversations across requests, with `ArrayMemory`, `FileMemory` and `PdoMemory` (SQLite, MySQL, PostgreSQL) drivers, or your own via `NanoAgent\Contracts\Memory`. See the [PdoMemory guide](docs/pdo-memory.md).
-2. Clarified in the README that all providers are covered by the mocked unit test suite.
-
-### 0.4.0
-1. MCP (Model Context Protocol) client support: connect to any Streamable HTTP MCP server and register its tools with `registerMcpServer()`.
-
-### 0.3.0
-1. Inject a custom provider directly into `Agent`, no config array needed.
-2. Configure `temperature`, `max_tokens`, and a custom `base_url` per provider.
-3. Streaming now supports tool calls.
-4. More reliable request encoding for non-English text.
-
-### 0.2.0
-1. HTTP requests now have timeouts and surface real API errors instead of hanging or failing silently.
-2. Tool-calling loops are capped to avoid runaway API usage.
-3. Task context no longer leaks between calls.
-4. Added static analysis (PHPStan) and a wider PHP version test matrix (8.0–8.4).
-
-### 0.1.0
-First public release.
+See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## License
 

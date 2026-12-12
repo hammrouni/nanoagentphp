@@ -1,0 +1,30 @@
+# Normalize line endings on checkout
+* text=auto eol=lf
+
+# Explicitly text
+*.php   text
+*.md    text
+*.json  text
+*.yml   text
+*.yaml  text
+*.css   text
+*.html  text
+
+# Binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.woff  binary
+*.woff2 binary
+
+# Exclude from dist/exports
+vendor/        export-ignore
+build/         export-ignore
+tests/         export-ignore
+examples/      export-ignore
+site/          export-ignore
+docs/          export-ignore
+.phpunit.cache/ export-ignore
+.gitattributes export-ignore
+.gitignore     export-ignore
+.github/       export-ignore

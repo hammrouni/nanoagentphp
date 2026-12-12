@@ -1,5 +1,6 @@
 parameters:
     level: 5
+    phpVersion: 80000
     paths:
         - NanoAgent
     tmpDir: build/phpstan

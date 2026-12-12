@@ -377,6 +377,9 @@ es.onmessage = (e) =&gt; {
 <h2>The takeaway</h2>
 <p><code>stream()</code> turns &quot;wait 8 seconds for a wall of text&quot; into &quot;watch it type.&quot; The entire change from a blocking <code>chat()</code> is <strong>one callback + two <code>flush()</code> calls + the SSE headers.</strong> Everything else in your app stays the same.</p>
 
+<h2>Typed events with streamSSE()</h2>
+<p>Need tool progress in the UI too? <code>$agent-&gt;streamSSE($message)</code> is a generator of typed events: <code>token</code>, <code>tool</code> (with <code>start</code> and <code>end</code> phases and the tool result) and one final <code>done</code>. Forward each as <code>'data: ' . json_encode($event-&gt;toArray())</code> and dispatch on <code>type</code> in the browser. Full schema: <a href="https://github.com/hammrouni/nanoagentphp/blob/main/docs/sse-framing.md">SSE framing guide</a>.</p>
+
       <div class="cta-panel">
         <h2>Ready to ship an agent?</h2>
         <div class="install">

@@ -104,109 +104,103 @@ $orderTool = new FunctionTool(
     callable: fn(array $args) => $db->order($args['product_id'], $args['quantity'])
 );
 
-// --- Agent Execution & State Recording ---
-$userRequest = "I want to buy 2 Quantum Laptops. Check stock and order.";
-$agentResponse = "";
-$logs = [];
+// --- Agent setup ---
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config = file_exists($configFile) ? require $configFile : [];
 
-try {
-    // 1. Attempt to load global configuration.
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config = file_exists($configFile) ? require $configFile : [];
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? ''
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
 
-    // 2. Prepare the LLM configuration.
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
+$agent = new Agent(
+    llm: $llmConfig,
+    systemPrompt: "You are a helpful retail sales assistant. You have access to tools 'search_products' and 'place_order'. You MUST use these tools to check availability and place orders. Do not guess stock levels.",
+    tools: [$searchTool, $orderTool]
+);
+$agent->enableActivityLogging();
 
-    // 3. Instantiate the Agent with the inventory tools.
-    $agent = new Agent(
-        llm: $llmConfig,
-        systemPrompt: "You are a helpful retail sales assistant. You have access to tools 'search_products' and 'place_order'. You MUST use these tools to check availability and place orders. Do not guess stock levels.",
-        tools: [$searchTool, $orderTool]
-    );
+// Stock before the run, to compare with the stock after it.
+$before = $db->getInventory();
 
-    // 4. Enable standard activity logging.
-    $agent->enableActivityLogging();
+$userRequest = trim((string) ($_POST['request'] ?? 'I want to buy 2 Quantum Laptops. Check stock and order.'));
+$agentResponse = null;
+$error = null;
 
-    // 5. Process the user's request.
-    $agentResponse = $agent->chat($userRequest);
-
-} catch (Throwable $e) {
-    $agentResponse = "Fatal Error: " . $e->getMessage();
+// --- Run on submit: the model searches, decides, then orders through the tools ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $userRequest !== '') {
+    try {
+        $agentResponse = $agent->chat($userRequest);
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 
-// Capture final inventory state after agent interaction.
 $inventory = $db->getInventory();
 
+require_once __DIR__ . '/components/layout.php';
+
+example_page_start(
+    'Advanced tools',
+    'A sales assistant searches the catalog and places orders through two tools. Orders change the stock, so you can see what the tools did.',
+    $agent
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Advanced Tools Example - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-    <style>
-        .user-req { background: #e0e7ff; padding: 1rem; border-left: 4px solid #4338ca; border-radius: 4px; font-style: italic; margin-bottom: 2rem; }
-        .agent-resp { background: #f0fdf4; padding: 1rem; border-left: 4px solid #16a34a; border-radius: 4px; margin-top: 2rem; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>Advanced Tools Example</h1>
-            <p>Simulated tool execution and state management.</p>
-        </div>
 
-        <div class="user-req">
-            <strong>User Request:</strong> "<?php echo htmlspecialchars($userRequest); ?>"
-        </div>
-
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
-
-        <div class="grid-split">
-            <div class="card">
-                <h2>🔍 Agent Execution Logs</h2>
-                <div class="log-box">
-                    <?php 
-                    $logs = isset($agent) ? $agent->getActivityLog() : $logs;
-                    if (empty($logs)) echo "<div>No logs recorded (MockProvider may not trigger tools without specific config).</div>"; ?>
-                    <?php foreach ($logs as $log): ?>
-                        <div class="log-item"><?php echo htmlspecialchars($log); ?></div>
-                    <?php endforeach; ?>
-                </div>
-                
-                <div class="agent-resp">
-                    <strong>Agent Final Response:</strong><br>
-                    <?php echo nl2br(htmlspecialchars($agentResponse)); ?>
-                </div>
+<div class="grid-split">
+    <div class="stack">
+        <form method="post" class="panel panel-request">
+            <h2>Your request</h2>
+            <label class="field">
+                <span>Message to the sales assistant</span>
+                <textarea name="request" rows="3" required><?= e($userRequest) ?></textarea>
+                <small>Try ordering more than is in stock, or the Nano Phone (out of stock).</small>
+            </label>
+            <div class="form-actions">
+                <button type="submit">Send request</button>
             </div>
+        </form>
 
-            <div class="card">
-                <h2>📦 Live Inventory</h2>
-                <p>State is updated in real-time by the Agent.</p>
-                <table>
-                    <thead>
-                        <tr><th>Product</th><th>Price</th><th>Stock</th></tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($inventory as $id => $p): ?>
-                        <tr>
-                            <td><?php echo htmlspecialchars($p['name']); ?></td>
-                            <td>$<?php echo $p['price']; ?></td>
-                            <td class="<?php echo $p['stock'] > 0 ? 'stock-good' : 'stock-low'; ?>">
-                                <?php echo $p['stock']; ?>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
+        <?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
+
+        <section class="panel">
+            <h2>Answer</h2>
+            <?php if ($agentResponse !== null): ?>
+                <?= example_markdown($agentResponse) ?>
+            <?php else: ?>
+                <p class="answer-empty">Send the request. The model calls <code>search_products</code> to find the item, then <code>place_order</code> if there is stock.</p>
+            <?php endif; ?>
+        </section>
+
+        <section class="panel">
+            <h2>What the agent did</h2>
+            <?php example_timeline($agent->getActivityEvents()); ?>
+        </section>
     </div>
-</body>
-</html>
+
+    <section class="panel">
+        <h2>Inventory</h2>
+        <p class="panel-note">Stock starts fresh on each request. <code>place_order</code> lowers it.</p>
+        <div class="table-scroll">
+            <table>
+                <thead>
+                    <tr><th>Product</th><th>ID</th><th class="num">Price</th><th class="num">Before</th><th class="num">After</th></tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($inventory as $id => $p): ?>
+                    <tr>
+                        <td><?= e($p['name']) ?></td>
+                        <td><code><?= e($id) ?></code></td>
+                        <td class="num">$<?= e($p['price']) ?></td>
+                        <td class="num"><?= e($before[$id]['stock']) ?></td>
+                        <td class="num <?= $p['stock'] > 0 ? 'stock-good' : 'stock-low' ?>"><?= e($p['stock']) ?></td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+
+<?php example_page_end(); ?>
