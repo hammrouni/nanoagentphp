@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "default": {
+    "read": "allow",
+    "write": "deny",
+    "unclassified": "deny"
+  },
+  "write_tools": [
+    "write_file",
+    "delete_file",
+    "send_email",
+    "shell",
+    "mcp:*",
+    "write"
+  ],
+  "read_tools": [
+    "read_file",
+    "list_dir",
+    "read"
+  ],
+  "rules": [
+    {
+      "id": "R1",
+      "roles": ["viewer", "editor", "admin"],
+      "tools": ["read_file", "list_dir", "read"],
+      "effect": "allow"
+    },
+    {
+      "id": "R2",
+      "roles": ["viewer"],
+      "tools": ["*"],
+      "effect": "deny",
+      "reason": "viewers never write"
+    },
+    {
+      "id": "R3",
+      "roles": ["editor"],
+      "tools": ["write_file", "write"],
+      "effect": "require-approval",
+      "when": {
+        "all": [
+          { "source": "ctx.env", "op": "eq", "value": "prod" },
+          { "source": "args.path", "op": "matches", "value": "/docs/*" }
+        ]
+      }
+    },
+    {
+      "id": "R4",
+      "roles": ["editor"],
+      "tools": ["write_file", "write"],
+      "effect": "require-approval",
+      "when": { "source": "args.path", "op": "matches", "value": "/docs/*" }
+    },
+    {
+      "id": "R5",
+      "roles": ["editor"],
+      "tools": ["write_file", "write"],
+      "effect": "deny"
+    },
+    {
+      "id": "R6",
+      "roles": ["admin"],
+      "tools": ["delete_file"],
+      "effect": "require-approval",
+      "when": { "source": "args.recursive", "op": "eq", "value": false }
+    },
+    {
+      "id": "R7",
+      "roles": ["admin"],
+      "tools": ["delete_file"],
+      "effect": "deny",
+      "when": { "source": "args.recursive", "op": "exists", "value": true }
+    },
+    {
+      "id": "R8",
+      "roles": ["*"],
+      "tools": ["send_email"],
+      "effect": "require-approval",
+      "when": { "source": "args.to", "op": "matches", "value": "*@corp.example" }
+    },
+    {
+      "id": "R9",
+      "roles": ["*"],
+      "tools": ["send_email"],
+      "effect": "deny"
+    }
+  ]
+}

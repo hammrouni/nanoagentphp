@@ -22,15 +22,44 @@
     },
     "require-dev": {
         "phpunit/phpunit": "^9.5",
-        "phpstan/phpstan": "^1.10"
+        "phpstan/phpstan": "^1.10",
+        "doctrine/instantiator": "^1.5.0"
     },
     "suggest": {
         "ext-pdo_sqlite": "Persist conversation history in SQLite with NanoAgent\\Memory\\PdoMemory"
     },
     "scripts": {
         "test": "phpunit",
-        "analyse": "phpstan analyse --no-progress",
+        "analyse": "phpstan analyse --no-progress --memory-limit=1G",
         "lint": "find . -path ./vendor -prune -o -type f -name '*.php' -print0 | xargs -0 -n 1 php -l"
     },
-    "minimum-stability": "stable"
+    "config": {
+        "platform": {
+            "php": "8.0.30"
+        },
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "keywords": [
+        "ai",
+        "agent",
+        "llm",
+        "php",
+        "tools",
+        "mcp",
+        "model-context-protocol",
+        "memory",
+        "chat",
+        "openai",
+        "groq",
+        "anthropic",
+        "deepseek",
+        "local-first",
+        "zero-dependency"
+    ],
+    "support": {
+        "issues": "https://github.com/hammrouni/nanoagentphp/issues",
+        "docs": "https://hammrouni.github.io/nanoagentphp/",
+        "source": "https://github.com/hammrouni/nanoagentphp"
+    }
 }

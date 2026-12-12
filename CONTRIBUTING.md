@@ -20,8 +20,11 @@ Thank you for your interest in contributing to NanoAgent! We welcome contributio
 We use PHPUnit for testing. Please ensure all tests pass before submitting a Pull Request.
 
 ```bash
-composer test
+composer test      # PHPUnit (needs the mbstring extension)
+composer analyse   # PHPStan, checked against PHP 8.0
 ```
+
+Some tests skip themselves when `pdo_sqlite` or Node.js is missing; CI runs them.
 
 ## How to Contribute
 
@@ -45,6 +48,8 @@ composer test
 ## Coding Standards
 
 -   Follow PSR-12 coding standards.
+-   Keep PHP 8.0 compatible: no `readonly`, enums, `never`, or other 8.1+ syntax. Mark immutable properties with a `@readonly` docblock instead. PHPStan and the CI matrix (8.0–8.4) catch violations.
+-   Keep one implementation per concept: extend `NanoAgent\Usage` for cost accounting and `NanoAgent\Governance` for policy, rather than adding a parallel class.
 -   Keep code simple and readable.
 -   Update documentation if you change how something works.
 

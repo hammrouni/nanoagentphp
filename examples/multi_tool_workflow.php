@@ -66,90 +66,70 @@ $eventTool = new FunctionTool(
 
 // --- 2. Initialize Agent with the Tool Suite ---
 
-$userRequest = $_GET['q'] ?? "Check where I am, get the weather there, and see if there are any jazz events tonight.";
-$logs = [];
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config = file_exists($configFile) ? require $configFile : [];
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? ''
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
 
-try {
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config = file_exists($configFile) ? require $configFile : [];
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
+$agent = new Agent(
+    llm: $llmConfig,
+    systemPrompt: "You are a highly efficient personal concierge. You have access to location, weather, and event tools. When answering, first describe the location and weather, then list any relevant events.",
+    tools: [$locationTool, $weatherTool, $eventTool]
+);
+$agent->enableActivityLogging();
 
-    $agent = new Agent(
-        llm: $llmConfig,
-        systemPrompt: "You are a highly efficient personal concierge. You have access to location, weather, and event tools. When answering, first describe the location and weather, then list any relevant events.",
-        tools: [$locationTool, $weatherTool, $eventTool]
-    );
+// ?q= still works as a shareable link; the form posts.
+$submitted = $_POST['q'] ?? $_GET['q'] ?? null;
+$userRequest = trim((string) ($submitted ?? "Check where I am, get the weather there, and see if there are any jazz events tonight."));
+$finalResponse = null;
+$error = null;
 
-    // Capture tool execution logs
-    $agent->enableActivityLogging();
-
-    // 3. Execute the Workflow
-    $finalResponse = $agent->chat($userRequest);
-
-} catch (Throwable $e) {
-    $error = $e->getMessage();
+// --- 3. Execute the Workflow: the model chains location, weather and events itself ---
+if ($submitted !== null && $userRequest !== '') {
+    try {
+        $finalResponse = $agent->chat($userRequest);
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 
+require_once __DIR__ . '/components/layout.php';
+
+example_page_start(
+    'Multi-tool workflow',
+    'A concierge with three tools: location, weather and local events. One request needs all three, and the model decides the order.',
+    $agent
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Multi-Tool Workflow - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>🛠️ Multi-Tool Workflow</h1>
-            <p>The agent orchestrates three separate tools to solve one request.</p>
-        </div>
 
-        <?php 
-        // Set context for the config component
-        $agent = $agent ?? null; 
-        include __DIR__ . '/components/agent_config.php'; 
-        ?>
-
-        <form method="GET" class="card" style="border-bottom: 4px solid #3b82f6;">
-            <h2>User Request</h2>
-            <div class="input-group">
-                <input type="text" name="q" value="<?php echo htmlspecialchars($userRequest); ?>" placeholder="Ask something (e.g. check weather in Paris)">
-                <button type="submit">Run Workflow</button>
-            </div>
-        </form>
-
-        <div class="grid-split-inv">
-            <div class="card">
-                <h2>⛓️ Agent Logic (Tool Execution)</h2>
-                <div class="log-box" style="font-size:0.875rem;">
-                    <?php 
-                    $logs = isset($agent) ? $agent->getActivityLog() : [];
-                    if (empty($logs)): ?>
-                        <div style="color:#888;">No tool calls recorded yet. Ensure you are using a provider that supports tool-calling (e.g. Groq, OpenAI).</div>
-                    <?php endif; ?>
-                    <?php foreach ($logs as $log): ?>
-                        <div class="log-item"><?php echo htmlspecialchars($log); ?></div>
-                    <?php endforeach; ?>
-                </div>
-            </div>
-
-            <div class="card">
-                <h2>🤖 Concierge Response</h2>
-                <div class="agent-resp">
-                    <?php echo isset($finalResponse) ? nl2br(htmlspecialchars($finalResponse)) : 'Processing...'; ?>
-                </div>
-                <?php if (isset($error)): ?>
-                    <div class="error-box"><?php echo htmlspecialchars($error); ?></div>
-                <?php endif; ?>
-            </div>
-        </div>
+<form method="post" class="panel panel-request">
+    <h2>Your request</h2>
+    <p class="panel-note">The tools know Paris, London and New York. Events exist only for Paris.</p>
+    <div class="input-group">
+        <input type="text" name="q" value="<?= e($userRequest) ?>" aria-label="Request" placeholder="Ask something, e.g. check the weather in London" required>
+        <button type="submit">Run workflow</button>
     </div>
-</body>
-</html>
+</form>
+
+<?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
+
+<div class="grid-split">
+    <section class="panel">
+        <h2>Concierge answer</h2>
+        <?php if ($finalResponse !== null): ?>
+            <?= example_markdown($finalResponse) ?>
+        <?php else: ?>
+            <p class="answer-empty">Run the workflow. Expect <code>detect_user_location</code> first, then weather and events for that city.</p>
+        <?php endif; ?>
+    </section>
+
+    <section class="panel">
+        <h2>What the agent did</h2>
+        <?php example_timeline($agent->getActivityEvents()); ?>
+    </section>
+</div>
+
+<?php example_page_end(); ?>

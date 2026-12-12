@@ -7,6 +7,12 @@
  * The agent is equipped with a search tool that queries a project-specific 
  * knowledge repository (simulated) to answer sensitive or niche questions
  * without relying solely on the LLM's pre-trained knowledge.
+ *
+ * Optional: Set OPENAI_EMBEDDING_ENDPOINT to enable semantic search via embeddings
+ * (e.g., OpenAI text-embedding-3-small). Set OPENAI_API_KEY when the endpoint requires
+ * a bearer token (OpenAI, Groq, ...); local gateways such as Ollama or LM Studio work
+ * without one. OPENAI_EMBEDDING_MODEL overrides the model (default text-embedding-3-small).
+ * Falls back to linear keyword search if not configured, or if the embedder fails.
  */
 
 declare(strict_types=1);
@@ -40,35 +46,101 @@ $knowledgeBase = [
     ]
 ];
 
-// --- 2. Tool Definition ---
+// --- 2. Setup Embeddings (optional) ---
 $logs = [];
+$useEmbeddings = false;
+$index = null;
+$embedder = null;
 
+$embeddingEndpoint = $_ENV['OPENAI_EMBEDDING_ENDPOINT'] ?? getenv('OPENAI_EMBEDDING_ENDPOINT') ?: '';
+$embeddingApiKey = $_ENV['OPENAI_API_KEY'] ?? getenv('OPENAI_API_KEY') ?: '';
+$embeddingModel = $_ENV['OPENAI_EMBEDDING_MODEL'] ?? getenv('OPENAI_EMBEDDING_MODEL') ?: 'text-embedding-3-small';
+
+if ($embeddingEndpoint !== '') {
+    try {
+        $embedder = new \NanoAgent\Embedding\OpenAIEmbedder(
+            endpoint: $embeddingEndpoint,
+            apiKey: $embeddingApiKey,
+            model: $embeddingModel
+        );
+        $index = new \NanoAgent\Embedding\CosineSimilarityIndex();
+        
+        // Embed and index all documents
+        foreach ($knowledgeBase as $docId => $doc) {
+            $text = $doc['title'] . ". " . $doc['content'];
+            $vector = $embedder->embed($text);
+            $index->add($docId, $vector);
+        }
+        
+        $logs[] = "Embeddings enabled: indexed " . $index->count() . " documents using $embeddingModel.";
+        $useEmbeddings = true;
+    } catch (Throwable $e) {
+        // A half-built index is useless: discard it so the tool never queries it.
+        $index = null;
+        $embedder = null;
+        $logs[] = "Embeddings initialization failed: " . $e->getMessage() . ". Falling back to keyword search.";
+    }
+} else {
+    $logs[] = "Embeddings not configured (set OPENAI_EMBEDDING_ENDPOINT). Using keyword search.";
+}
+
+// --- 3. Tool Definition ---
 /**
- * Creates a tool that performs a simple keyword search across the knowledge base.
+ * Creates a tool that searches the knowledge base.
+ * Uses semantic search via embeddings if available, otherwise keyword search.
+ * Once the embedder fails, every later call uses keyword search (no repeated warnings).
  */
 $searchTool = new FunctionTool(
     name: 'search_knowledge_base',
-    description: 'Searches the internal company knowledge base for policy documents. Input search keywords.',
+    description: 'Searches the internal company knowledge base for policy documents. Input a search query: keywords when keyword search is active, a natural-language question when semantic search is active.',
     parameters: [
-        'type' => 'object', 
+        'type' => 'object',
         'properties' => [
             'query' => ['type' => 'string', 'description' => 'The keywords to look for in the documentation']
-        ], 
+        ],
         'required' => ['query']
     ],
-    callable: function(array $args) use ($knowledgeBase, &$logs) {
-        $query = strtolower($args['query']);
+    callable: function(array $args) use ($knowledgeBase, $index, $embedder, &$useEmbeddings, &$logs) {
         $hits = [];
-        
-        // Simple linear search through the documentation array.
-        foreach ($knowledgeBase as $key => $doc) {
-            if (str_contains(strtolower($doc['title']), $query) || str_contains(strtolower($doc['content']), $query)) {
-                $hits[] = "Title: {$doc['title']}\nContent: {$doc['content']}";
+
+        if ($useEmbeddings && $index !== null && $embedder !== null) {
+            try {
+                $results = $index->topK($embedder->embed($args['query']), 3);
+                foreach ($results as $result) {
+                    $doc = $knowledgeBase[$result['docId']] ?? null;
+                    if ($doc !== null) {
+                        $hits[] = "Title: {$doc['title']}\nContent: {$doc['content']}\n(Similarity: " . number_format($result['score'], 3) . ")";
+                    }
+                }
+                $logs[] = "Semantic search for '{$args['query']}': " . count($hits) . " result(s).";
+                return empty($hits)
+                    ? "No relevant documents found in the internal knowledge base."
+                    : implode("\n\n---\n\n", $hits);
+            } catch (Throwable $e) {
+                // Shared by reference: later calls skip the embedder entirely.
+                $useEmbeddings = false;
+                $logs[] = "Semantic search failed: " . $e->getMessage() . ". Falling back to keyword search.";
             }
         }
-        
-        $count = count($hits);
-        $logs[] = "🔎 Search Query: '{$query}' | Results Found: {$count}";
+
+        // Linear keyword search: the default, and the fallback after a semantic failure.
+        // Score each document by how many query words it contains, so a multi-word
+        // query like "remote work policy hawaii" still finds "Remote Work Policy 2024".
+        $query = strtolower($args['query']);
+        $stopWords = ['the', 'and', 'for', 'are', 'can', 'what', 'how', 'does', 'from', 'with', 'about', 'our', 'policy'];
+        $words = array_diff(array_unique(preg_split('/[^a-z0-9]+/', $query, -1, PREG_SPLIT_NO_EMPTY) ?: []), $stopWords);
+        $words = array_filter($words, fn(string $w) => strlen($w) >= 3);
+        $scored = [];
+        foreach ($knowledgeBase as $doc) {
+            $text = strtolower($doc['title'] . ' ' . $doc['content']);
+            $score = count(array_filter($words, fn(string $w) => str_contains($text, $w)));
+            if ($score > 0) {
+                $scored[] = [$score, "Title: {$doc['title']}\nContent: {$doc['content']}"];
+            }
+        }
+        usort($scored, fn(array $a, array $b) => $b[0] <=> $a[0]);
+        $hits = array_column(array_slice($scored, 0, 3), 1);
+        $logs[] = "Keyword search for '{$query}': " . count($hits) . " result(s).";
         
         if (empty($hits)) {
             return "No relevant documents found in the internal knowledge base.";
@@ -77,99 +149,100 @@ $searchTool = new FunctionTool(
     }
 );
 
-// --- 3. Agent Execution Logic ---
-$userQuestion = "Can I work from Hawaii for two months?";
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['question'])) {
-    $userQuestion = trim($_POST['question']);
+// --- 4. Agent Execution Logic ---
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config = file_exists($configFile) ? require $configFile : [];
+
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? ''
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
+
+// An HR assistant that may only answer from the search results.
+$agent = new Agent(
+    llm: $llmConfig,
+    systemPrompt: "You are a professional HR assistant. You must ONLY answer questions based on the provided search results. If the information is not present, politely inform the user. Always cite the document title.",
+    tools: [$searchTool]
+);
+$agent->enableActivityLogging();
+
+$userQuestion = trim((string) ($_POST['question'] ?? 'Can I work from Hawaii for two months?'));
+$response = null;
+$error = null;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $userQuestion !== '') {
+    try {
+        $response = $agent->chat($userQuestion);
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 
-$response = "";
+require_once __DIR__ . '/components/layout.php';
 
-try {
-    // 1. Resolve configuration.
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config = file_exists($configFile) ? require $configFile : [];
-
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
-
-    // 2. Initialize the Agent with HR-specific instructions.
-    $agent = new Agent(
-        llm: $llmConfig,
-        systemPrompt: "You are a professional HR assistant. You must ONLY answer questions based on the provided search results. If the information is not present, politely inform the user. Always cite the document title.",
-        tools: [$searchTool]
-    );
-
-    // 3. Process the question.
-    $response = $agent->chat($userQuestion);
-
-} catch (Throwable $e) {
-    $response = "Internal Error: " . $e->getMessage();
-}
-
-
+example_page_start(
+    'Knowledge base search',
+    'An HR assistant answers only from a private set of documents, found through a search tool. It cites the document it used.',
+    $agent
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Knowledge Base Search - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>Knowledge Base Search</h1>
-            <p>Answer questions using a private document store.</p>
-        </div>
+<div class="grid-split-inv">
+    <div class="stack">
+        <section class="panel">
+            <h2>Documents</h2>
+            <p>
+                <?php if ($useEmbeddings): ?>
+                    <span class="status-badge success">Semantic search, <?= e($embeddingModel) ?></span>
+                <?php else: ?>
+                    <span class="status-badge skipped">Keyword search</span>
+                <?php endif; ?>
+            </p>
+            <p class="panel-note">Set <code>OPENAI_EMBEDDING_ENDPOINT</code> to search by meaning with embeddings.</p>
+            <ul class="doc-list stack">
+                <?php foreach ($knowledgeBase as $doc): ?>
+                    <li>
+                        <strong><?= e($doc['title']) ?></strong>
+                        <div class="muted small"><?= e($doc['content']) ?></div>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+        </section>
+    </div>
 
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
+    <div class="stack">
+        <form method="post" class="panel panel-request">
+            <h2>Your question</h2>
+            <div class="input-group">
+                <input type="text" name="question" value="<?= e($userQuestion) ?>" aria-label="Question" required>
+                <button type="submit">Ask</button>
+            </div>
+        </form>
 
-        <div class="grid-split-inv">
-            <div class="card">
-                <h2>📚 Available Documents</h2>
-                <ul class="doc-list">
-                    <?php foreach ($knowledgeBase as $doc): ?>
-                        <li>
-                            <strong><?php echo htmlspecialchars($doc['title']); ?></strong>
-                            <div class="doc-preview"><?php echo htmlspecialchars(substr($doc['content'], 0, 80)) . '...'; ?></div>
-                        </li>
+        <?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
+
+        <section class="panel">
+            <h2>Answer</h2>
+            <?php if ($response !== null): ?>
+                <?= example_markdown($response) ?>
+            <?php else: ?>
+                <p class="answer-empty">Ask a question. The model calls <code>search_knowledge_base</code> and answers from what it finds, or says the documents do not cover it.</p>
+            <?php endif; ?>
+        </section>
+
+        <section class="panel">
+            <h2>What the agent did</h2>
+            <?php example_timeline($agent->getActivityEvents()); ?>
+            <?php if ($logs !== []): ?>
+                <h3 class="search-log-title">Search log</h3>
+                <ul class="small muted">
+                    <?php foreach ($logs as $log): ?>
+                        <li><?= e($log) ?></li>
                     <?php endforeach; ?>
                 </ul>
-
-                <h2 style="margin-top:2rem;">❓ Ask a Question</h2>
-                <form method="POST">
-                    <input type="text" name="question" value="<?php echo htmlspecialchars($userQuestion); ?>" style="width:100%; padding:0.5rem; margin-bottom:1rem;" required>
-                    <button type="submit">Ask Agent</button>
-                </form>
-            </div>
-
-            <div class="card">
-                <h2>🤖 Answer</h2>
-                
-                <?php if (!empty($logs)): ?>
-                    <div class="log-box" style="margin-bottom:1rem;">
-                        <strong>Debug Logs:</strong><br>
-                        <?php foreach ($logs as $log): ?>
-                            <div><?php echo htmlspecialchars($log); ?></div>
-                        <?php endforeach; ?>
-                    </div>
-                <?php endif; ?>
-
-                <?php if ($response): ?>
-                    <div class="agent-resp">
-                        <?php echo nl2br(htmlspecialchars($response)); ?>
-                    </div>
-                <?php else: ?>
-                    <p style="color:#888;">Waiting for question...</p>
-                <?php endif; ?>
-            </div>
-        </div>
+            <?php endif; ?>
+        </section>
     </div>
-</body>
-</html>
+</div>
+
+<?php example_page_end(); ?>

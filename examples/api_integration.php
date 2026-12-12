@@ -80,74 +80,72 @@ $weatherApiTool = new FunctionTool(
 
 // --- 2. Setup Agent & Request ---
 
-$city = $_GET['city'] ?? 'London';
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config = file_exists($configFile) ? require $configFile : [];
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? ''
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
+
+$agent = new Agent(
+    llm: $llmConfig,
+    systemPrompt: "You are a meteorological assistant. You can retrieve real-time weather information for any city.",
+    tools: [$weatherApiTool]
+);
+$agent->enableActivityLogging();
+
+// The form uses GET, so a lookup is a shareable link (?city=Tokyo).
+$submitted = isset($_GET['city']);
+$city = trim((string) ($_GET['city'] ?? 'London'));
 $question = "What is the real-time weather in $city right now?";
+$response = null;
+$error = null;
 
-try {
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config = file_exists($configFile) ? require $configFile : [];
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
-
-    $agent = new Agent(
-        llm: $llmConfig,
-        systemPrompt: "You are a meteorological assistant. You can retrieve real-time weather information for any city.",
-        tools: [$weatherApiTool]
-    );
-
-    $response = $agent->chat($question);
-
-} catch (Throwable $e) {
-    $error = $e->getMessage();
+if ($submitted && $city !== '') {
+    try {
+        $response = $agent->chat($question);
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 
+require_once __DIR__ . '/components/layout.php';
+
+example_page_start(
+    'API integration',
+    'A weather assistant whose tool calls the public wttr.in API with curl. The answer is built from live data, not from the model\'s memory.',
+    $agent
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>API Integration - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>🌍 Real-World API Integration</h1>
-            <p>Fetching live data from <code>wttr.in</code> via Function Tools.</p>
-        </div>
 
-        <div class="grid-split">
-            <div class="card">
-                <h2>☁️ Live Weather lookup</h2>
-                <form method="GET">
-                    <label>Enter a City:</label>
-                    <div style="display:flex; gap:0.5rem; margin-top:0.5rem;">
-                        <input type="text" name="city" value="<?php echo htmlspecialchars($city); ?>" placeholder="e.g. New York, Tokyo..." required style="flex:1;">
-                        <button type="submit">Fetch</button>
-                    </div>
-                </form>
-
-                <div style="margin-top:2rem; font-size:0.875rem; color:#666; border-top:1px solid #eee; padding-top:1rem;">
-                    <strong>Implementation Note:</strong><br>
-                    This example uses standard cURL within a tool to demonstrate how the Agent can bridge the gap between AI reasoning and real-world network data.
-                </div>
+<div class="grid-split">
+    <div class="stack">
+        <form method="get" class="panel panel-request">
+            <h2>Live weather lookup</h2>
+            <p class="panel-note">The agent is asked: “What is the real-time weather in <em>city</em> right now?”</p>
+            <div class="input-group">
+                <input type="text" name="city" value="<?= e($city) ?>" aria-label="City" placeholder="For example New York or Tokyo" required>
+                <button type="submit">Get weather</button>
             </div>
+        </form>
 
-            <div class="card" style="border-left: 4px solid #10b981;">
-                <h2>🤖 Agent Response</h2>
-                <div class="agent-resp">
-                    <?php echo isset($response) ? nl2br(htmlspecialchars($response)) : 'Awaiting city...'; ?>
-                </div>
-                <?php if (isset($error)): ?>
-                    <div class="error-box"><?php echo htmlspecialchars($error); ?></div>
-                <?php endif; ?>
-            </div>
-        </div>
+        <?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
+
+        <section class="panel">
+            <h2>Answer</h2>
+            <?php if ($response !== null): ?>
+                <?= example_markdown($response) ?>
+            <?php else: ?>
+                <p class="answer-empty">Enter a city. The model calls <code>fetch_live_weather</code>, which requests <code>https://wttr.in/&lt;city&gt;?format=j1</code>.</p>
+            <?php endif; ?>
+        </section>
     </div>
-</body>
-</html>
+
+    <section class="panel">
+        <h2>What the agent did</h2>
+        <?php example_timeline($agent->getActivityEvents()); ?>
+    </section>
+</div>
+
+<?php example_page_end(); ?>

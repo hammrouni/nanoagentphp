@@ -4,4 +4,12 @@ return [
     'provider' => 'groq', // Default provider
     'api_key' => 'your-api-key-here', // Default api key
     'model' => 'llama-3.3-70b-versatile', // Default model
+
+    // Optional: a backup provider for FallbackInterceptor (used by examples/middleware.php).
+    // Same keys as above. Without it, the middleware example falls back to the main provider.
+    // 'fallback' => [
+    //     'provider' => 'openai',
+    //     'api_key' => 'your-other-api-key',
+    //     'model' => 'gpt-4o-mini',
+    // ],
 ];

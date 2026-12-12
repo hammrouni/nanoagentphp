@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Middleware for PHP AI Agents - Retry, Fallback, Rate Limits, Caching, Budgets - NanoAgent</title>
+<meta name="description" content="Wrap every LLM call and tool batch with interceptors: retry with backoff, fall back to another provider, respect rate limits, cache answers, cap the budget, scrub personal data and log every call.">
+<link rel="canonical" href="https://hammrouni.github.io/nanoagentphp/articles/12-middleware.html">
+<link rel="icon" href="../assets/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #0a1622;
+    --ink-2: #101f30;
+    --ink-3: #071018;
+    --line: #4d7395;
+    --line-soft: rgba(77, 115, 149, 0.24);
+    --text: #e9eef4;
+    --text-dim: #8fa3b8;
+    --accent: #c99a4e;
+    --accent-bright: #ddb268;
+    --accent-dim: #9c763a;
+    --paper: #faf9f5;
+    --paper-text: #16324f;
+    --paper-dim: #6b7684;
+    --mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    --sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ease: cubic-bezier(0.2, 0.6, 0.3, 1);
+  }
+
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 520px at 82% -8%, rgba(77, 115, 149, 0.16), transparent 60%),
+      var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--accent-bright); }
+  a:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 3px; }
+
+  .masthead {
+    border-bottom: 1px solid var(--line-soft);
+    background: rgba(7, 16, 24, 0.55);
+    backdrop-filter: blur(6px);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .masthead .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 18px;
+    padding-bottom: 18px;
+    flex-wrap: wrap;
+  }
+
+  .masthead .mark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--text);
+  }
+
+  .masthead .mark img { display: block; }
+  .masthead .mark span { color: var(--text-dim); font-weight: 400; }
+
+  .masthead nav {
+    display: flex;
+    gap: 24px;
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+
+  .masthead nav a { color: var(--text-dim); text-decoration: none; }
+  .masthead nav a:hover { color: var(--accent-bright); }
+
+  main { padding: 56px 0; }
+  main .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  main .prose {
+    max-width: 680px;
+    margin: 0 auto;
+  }
+
+  h1 { font-family: var(--mono); font-size: 2rem; font-weight: 600; margin: 0 0 24px 0; }
+  h2 { font-family: var(--mono); font-size: 1.3rem; font-weight: 600; margin: 32px 0 16px 0; }
+  h3 { font-family: var(--mono); font-size: 1.1rem; font-weight: 600; margin: 24px 0 12px 0; }
+
+  p { margin: 16px 0; }
+  p:first-child { margin-top: 0; }
+
+  li { margin: 8px 0 8px 20px; }
+
+  code {
+    background: rgba(77, 115, 149, 0.15);
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-family: var(--mono);
+    font-size: 0.9em;
+  }
+
+  .code-frame {
+    border-radius: 5px;
+    overflow: hidden;
+    box-shadow: 0 14px 28px -16px rgba(0, 0, 0, 0.55);
+    margin: 24px 0;
+  }
+
+  .code-frame-bar {
+    background: var(--ink-2);
+    border-bottom: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+  }
+
+  .code-frame-bar .filename {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  .code-frame-bar .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+    display: inline-block;
+  }
+
+  .code-frame-bar .copy-btn {
+    background: none;
+    border: 1px solid var(--line-soft);
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 3px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .code-frame-bar .copy-btn:hover { border-color: var(--text-dim); color: var(--text); }
+
+  pre {
+    background: var(--paper);
+    color: var(--paper-text);
+    margin: 0;
+    padding: 20px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+
+  .cta-panel {
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 48px 32px;
+    background: linear-gradient(180deg, rgba(77, 115, 149, 0.07), transparent 70%);
+    text-align: center;
+    margin-top: 56px;
+  }
+
+  .cta-panel h2 { margin-top: 0; }
+
+  .install {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--paper);
+    color: var(--paper-text);
+    font-family: var(--mono);
+    font-size: 14px;
+    padding: 14px 18px;
+    border-radius: 4px;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 10px 24px -14px rgba(0, 0, 0, 0.6);
+    margin: 24px 0;
+  }
+
+  .copy-btn {
+    background: none;
+    border: 1px solid rgba(22, 50, 79, 0.18);
+    color: var(--paper-dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  .copy-btn:hover { border-color: var(--paper-dim); color: var(--paper-text); }
+
+  footer { padding: 32px 0 48px; border-top: 1px solid var(--line-soft); }
+
+  footer .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  footer a { color: var(--text-dim); }
+  footer a:hover { color: var(--text); }
+
+  @media (max-width: 620px) {
+    main { padding: 40px 0; }
+  }
+  .prose .h-table { width: 100%; border-collapse: collapse; margin: 20px 0 28px; font-size: 14px; }
+  .prose .h-table th, .prose .h-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .prose .h-table th { font-family: var(--mono); font-size: 12px; letter-spacing: 0.04em; color: var(--accent); font-weight: 500; }
+  .prose .h-table td:first-child { white-space: nowrap; }
+  @media (max-width: 620px) { .prose .h-table td:first-child { white-space: normal; } }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="mark"><img src="../assets/logo-mark.png" alt="" width="30" height="30">NANOAGENT</div>
+    <nav>
+      <a href="../">Back to overview</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <article class="prose">
+      <h1>Middleware for PHP AI Agents - Retry, Fallback, Rate Limits, Caching, Budgets</h1>
+<p>The happy path of an agent is a loop: send, maybe run tools, send again. Production adds the boring questions. What if the API returns a 503, or is down for an hour? What if you hit the vendor's rate limit? Why pay twice for the same question? What if a loop burns through the budget, or a user pastes their SSN into the chat? And what did the agent actually do?</p>
+<p>NanoAgent answers these with <strong>interceptors</strong>: small objects that wrap every provider call and every tool batch. Register them once; the agent loop does not change. With none registered, nothing changes at all.</p>
+<h2>Seven built-ins</h2>
+<table class="h-table">
+<thead><tr><th>Interceptor</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>RetryInterceptor</code></td><td>Retries a <code>ProviderException</code> (timeout, 429, 5xx) with exponential backoff and jitter.</td></tr>
+<tr><td><code>FallbackInterceptor</code></td><td>When the primary fails, sends the same request to backup providers, in order.</td></tr>
+<tr><td><code>RateLimitInterceptor</code></td><td>Keeps requests and tokens under a per-window limit; waits for room or throws a 429.</td></tr>
+<tr><td><code>ResponseCacheInterceptor</code></td><td>Answers identical requests from a cache. A hit costs zero tokens.</td></tr>
+<tr><td><code>BudgetStopInterceptor</code></td><td>Stops the run at a token or dollar cap, priced like <code>usage()</code>.</td></tr>
+<tr><td><code>PiiScrubInterceptor</code></td><td>Redacts personal data before it leaves your server.</td></tr>
+<tr><td><code>LoggingInterceptor</code></td><td>One log line per model call and tool batch.</td></tr>
+</tbody>
+</table>
+<h2>Order matters</h2>
+<p>First registered is outermost: it sees the request first and the response last. A good default stack:</p>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='use NanoAgent\Interceptors\{PiiScrubInterceptor, LoggingInterceptor, ResponseCacheInterceptor,
+    BudgetStopInterceptor, FallbackInterceptor, RetryInterceptor, RateLimitInterceptor};
+use NanoAgent\Providers\Groq;
+
+$agent-&gt;middleware(
+    new PiiScrubInterceptor([&#039;/\b\d{3}-\d{2}-\d{4}\b/&#039; =&gt; &#039;[SSN]&#039;]),
+    new LoggingInterceptor($logger),
+    new ResponseCacheInterceptor(ttlSeconds: 3600),
+    new BudgetStopInterceptor(maxCostUsd: 0.50, rateTable: $agent-&gt;rateTable(), model: &#039;gpt-4o&#039;),
+    new FallbackInterceptor([new Groq($groqKey)]),
+    new RetryInterceptor(maxRetries: 2, baseDelayMs: 500),
+    new RateLimitInterceptor(maxRequests: 60, maxTokens: 100000)
+);'>Copy</button>
+  </div>
+  <pre><code>use NanoAgent\Interceptors\{PiiScrubInterceptor, LoggingInterceptor, ResponseCacheInterceptor,
+    BudgetStopInterceptor, FallbackInterceptor, RetryInterceptor, RateLimitInterceptor};
+use NanoAgent\Providers\Groq;
+
+$agent-&gt;middleware(
+    new PiiScrubInterceptor([&#039;/\b\d{3}-\d{2}-\d{4}\b/&#039; =&gt; &#039;[SSN]&#039;]),
+    new LoggingInterceptor($logger),
+    new ResponseCacheInterceptor(ttlSeconds: 3600),
+    new BudgetStopInterceptor(maxCostUsd: 0.50, rateTable: $agent-&gt;rateTable(), model: &#039;gpt-4o&#039;),
+    new FallbackInterceptor([new Groq($groqKey)]),
+    new RetryInterceptor(maxRetries: 2, baseDelayMs: 500),
+    new RateLimitInterceptor(maxRequests: 60, maxTokens: 100000)
+);</code></pre>
+</div>
+<ul>
+<li><strong>Scrub first</strong>, so nothing after it (logs, cache keys, backup providers) ever sees raw personal data.</li>
+<li><strong>Cache before Budget and RateLimit</strong>, so a hit spends no budget and no rate quota.</li>
+<li><strong>Retry inside Fallback</strong>: retry the primary a few times, then switch to the backup.</li>
+<li><strong>RateLimit innermost</strong>: every real attempt to the primary counts against the limit.</li>
+</ul>
+<p>Use only what you need; the order still applies to the subset.</p>
+<h2>Fallback: a second provider when the first is down</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='$agent = new Agent(new OpenAI($openAiKey));
+$agent-&gt;middleware(
+    $fallback = new FallbackInterceptor([new Groq($groqKey), new DeepSeek($deepSeekKey)]),
+    new RetryInterceptor(maxRetries: 2)   // inner: retry OpenAI twice before giving up on it
+);
+
+echo $agent-&gt;chat(&#039;Summarise this ticket&#039;);
+echo $fallback-&gt;getLastServedBy();         // &quot;primary&quot;, or &quot;Groq&quot; when OpenAI was down'>Copy</button>
+  </div>
+  <pre><code>$agent = new Agent(new OpenAI($openAiKey));
+$agent-&gt;middleware(
+    $fallback = new FallbackInterceptor([new Groq($groqKey), new DeepSeek($deepSeekKey)]),
+    new RetryInterceptor(maxRetries: 2)   // inner: retry OpenAI twice before giving up on it
+);
+
+echo $agent-&gt;chat(&#039;Summarise this ticket&#039;);
+echo $fallback-&gt;getLastServedBy();         // &quot;primary&quot;, or &quot;Groq&quot; when OpenAI was down</code></pre>
+</div>
+<p>Backups are tried in order on a <code>ProviderException</code>; pass <code>shouldFallback:</code> to choose which errors count. The answer is tagged with the backup's model, so <code>Agent::usage()</code> prices it at that model's rate, not the primary's. Backups are called directly, so interceptors registered after <code>FallbackInterceptor</code> do not run for them: keep the PII scrubber before it.</p>
+<h2>Rate limit: wait instead of getting a 429</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='// At most 30 requests and 50,000 tokens per minute; wait up to 10 s for room.
+$agent-&gt;middleware(new RateLimitInterceptor(maxRequests: 30, maxTokens: 50000, maxWaitSeconds: 10));'>Copy</button>
+  </div>
+  <pre><code>// At most 30 requests and 50,000 tokens per minute; wait up to 10 s for room.
+$agent-&gt;middleware(new RateLimitInterceptor(maxRequests: 30, maxTokens: 50000, maxWaitSeconds: 10));</code></pre>
+</div>
+<p>A sliding window counts requests and the tokens each response reported. When it is full, the call waits for room. If the wait would exceed <code>maxWaitSeconds</code>, it throws a <code>ProviderException</code> with code 429, the same thing the vendor would send, so Retry or Fallback outside it can react. The counter lives in the object: it limits one PHP process (CLI script, worker, queue consumer), not separate web requests.</p>
+<h2>Cache: don't pay twice for the same question</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='// In memory, for one process (a worker, a batch job):
+$agent-&gt;middleware(new ResponseCacheInterceptor(ttlSeconds: 3600));
+
+// Shared across web requests: any PSR-16 cache (Redis, APCu, files).
+$agent-&gt;middleware(new ResponseCacheInterceptor($psr16Cache, ttlSeconds: 3600, keyPrefix: &#039;gpt4o.&#039;));'>Copy</button>
+  </div>
+  <pre><code>// In memory, for one process (a worker, a batch job):
+$agent-&gt;middleware(new ResponseCacheInterceptor(ttlSeconds: 3600));
+
+// Shared across web requests: any PSR-16 cache (Redis, APCu, files).
+$agent-&gt;middleware(new ResponseCacheInterceptor($psr16Cache, ttlSeconds: 3600, keyPrefix: &#039;gpt4o.&#039;));</code></pre>
+</div>
+<p>The key is a hash of the exact messages and tool definitions. A hit returns the stored answer with zero <code>usage</code> and <code>cached: true</code>, so it costs nothing in <code>usage()</code> or the budget; on <code>stream()</code> the text goes to your callback in one chunk. The model is not part of the key, so give each model its own <code>keyPrefix</code> when they share a store. Only cache when the same input may get the same answer.</p>
+<h2>Budget: a hard cap on tokens or dollars</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='// A dollar cap priced exactly like Agent::usage():
+$agent-&gt;middleware(new BudgetStopInterceptor(
+    maxCostUsd: 0.50,
+    rateTable: $agent-&gt;rateTable(),
+    model: &#039;gpt-4o&#039;
+));
+
+// Or a token cap, or both:
+$agent-&gt;middleware(new BudgetStopInterceptor(maxTokens: 20000, maxCostUsd: 0.50, costPer1kTokens: 0.002));'>Copy</button>
+  </div>
+  <pre><code>// A dollar cap priced exactly like Agent::usage():
+$agent-&gt;middleware(new BudgetStopInterceptor(
+    maxCostUsd: 0.50,
+    rateTable: $agent-&gt;rateTable(),
+    model: &#039;gpt-4o&#039;
+));
+
+// Or a token cap, or both:
+$agent-&gt;middleware(new BudgetStopInterceptor(maxTokens: 20000, maxCostUsd: 0.50, costPer1kTokens: 0.002));</code></pre>
+</div>
+<p>The check runs before each model call and each tool batch. The response that crosses the cap is still delivered and counted in <code>usage()</code>; the next step throws an <code>AgentException</code> instead of spending more. Keep the object per user or per conversation (the example stores it in the session) to cap more than one request. With <code>rateTable:</code> input and output tokens are priced at the model's own rates; <code>costPer1kTokens:</code> is a flat rate for models the table does not know. One instance is one budget: share it between agents for a shared cap.</p>
+<h2>PII scrub: keep personal data on your server</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='$agent-&gt;middleware(new PiiScrubInterceptor([
+    &#039;/\b\d{3}-\d{2}-\d{4}\b/&#039; =&gt; &#039;[SSN]&#039;,
+    &#039;/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/&#039; =&gt; &#039;[EMAIL]&#039;,
+]));'>Copy</button>
+  </div>
+  <pre><code>$agent-&gt;middleware(new PiiScrubInterceptor([
+    &#039;/\b\d{3}-\d{2}-\d{4}\b/&#039; =&gt; &#039;[SSN]&#039;,
+    &#039;/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/&#039; =&gt; &#039;[EMAIL]&#039;,
+]));</code></pre>
+</div>
+<p>Outgoing messages and tool arguments are rewritten before they are sent. The provider receives <code>My SSN is [SSN]</code>.</p>
+<h2>Logging: see what happened</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='$agent-&gt;middleware(new LoggingInterceptor($monolog));          // any PSR-3 logger
+$agent-&gt;middleware(new LoggingInterceptor(
+    fn(string $level, string $message, array $context) =&gt; error_log(&quot;[$level] $message&quot;)
+));
+// [info] LLM send ok in 812 ms: 92 tokens, tools requested: get_weather
+// [info] Ran 1 tool call(s) [get_weather] in 41 ms
+// [info] LLM send ok in 640 ms: 116 tokens'>Copy</button>
+  </div>
+  <pre><code>$agent-&gt;middleware(new LoggingInterceptor($monolog));          // any PSR-3 logger
+$agent-&gt;middleware(new LoggingInterceptor(
+    fn(string $level, string $message, array $context) =&gt; error_log(&quot;[$level] $message&quot;)
+));
+// [info] LLM send ok in 812 ms: 92 tokens, tools requested: get_weather
+// [info] Ran 1 tool call(s) [get_weather] in 41 ms
+// [info] LLM send ok in 640 ms: 116 tokens</code></pre>
+</div>
+<p>Duration, tokens, requested tools and cache hits for every call; failures at <code>error</code>, rethrown unchanged. Message content is only logged with <code>logContent: true</code>.</p>
+<h2>Write your own in a few lines</h2>
+<div class='code-frame'>
+  <div class='code-frame-bar'>
+    <div class='filename'><span class='dot'></span>php</div>
+    <button class='copy-btn' data-copy='use NanoAgent\Contracts\Interceptor;
+
+final class TimingInterceptor implements Interceptor
+{
+    public function onSend(array $messages, array $tools, callable $next): array
+    {
+        $start = microtime(true);
+        try {
+            return $next();                       // same arguments
+        } finally {
+            error_log(sprintf(&#039;LLM call: %.0f ms&#039;, (microtime(true) - $start) * 1000));
+        }
+    }
+
+    public function onStream(array $messages, callable $onToken, array $tools, callable $next): array
+    {
+        return $next();
+    }
+
+    public function onRunToolCalls(array $toolCalls, callable $next): void
+    {
+        $next();
+    }
+}'>Copy</button>
+  </div>
+  <pre><code>use NanoAgent\Contracts\Interceptor;
+
+final class TimingInterceptor implements Interceptor
+{
+    public function onSend(array $messages, array $tools, callable $next): array
+    {
+        $start = microtime(true);
+        try {
+            return $next();                       // same arguments
+        } finally {
+            error_log(sprintf(&#039;LLM call: %.0f ms&#039;, (microtime(true) - $start) * 1000));
+        }
+    }
+
+    public function onStream(array $messages, callable $onToken, array $tools, callable $next): array
+    {
+        return $next();
+    }
+
+    public function onRunToolCalls(array $toolCalls, callable $next): void
+    {
+        $next();
+    }
+}</code></pre>
+</div>
+<p>Call <code>$next()</code> to continue unchanged, or <code>$next($newMessages, $tools)</code> to hand different arguments downstream. That is all the scrubber does.</p>
+<h2>Caveats</h2>
+<ul>
+<li>A retried or fallen-back <code>stream()</code> replays tokens your callback already received. Use them on streams only if your UI can reset.</li>
+<li>The PII scrubber also scrubs arguments your tools receive. Scrub only what tools never need.</li>
+<li>Rate limit and the default cache live in memory, per PHP process. Use a PSR-16 cache to share answers across requests.</li>
+<li><code>onRunToolCalls</code> wraps a tool batch but cannot see the tools' results.</li>
+</ul>
+<p>See it work: open <code>examples/middleware.php</code> in a browser. A support assistant answers through the whole stack; toggle each interceptor, simulate a provider outage, and watch what each one did.</p>
+
+      <div class="cta-panel">
+        <h2>Ready to ship an agent?</h2>
+        <div class="install">
+          <span style="color: var(--accent-dim);">$</span>
+          <code>composer require hammrouni/nanoagent</code>
+          <button class="copy-btn" data-copy="composer require hammrouni/nanoagent">Copy</button>
+        </div>
+        <p style="color: var(--text-dim); font-size: 14px; margin-top: 24px;">
+          MIT, zero dependencies. <a href="../">Explore the full series</a> - each article teaches one pattern.
+        </p>
+        <p style="color: var(--text-dim); font-size: 14px; margin: 16px 0 0;">
+          <strong><a href="../subscribe/">Get each new article by email</a></strong> - one per publish day + the 12-part cheatsheet when it drops.
+        </p>
+      </div>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>&copy; 2024 Khaled Hammrouni. MIT licensed.</div>
+    <div><a href="https://github.com/hammrouni/nanoagentphp">GitHub</a></div>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const text = btn.dataset.copy;
+    navigator.clipboard.writeText(text).then(() => {
+      btn.classList.add('copied');
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.textContent = 'Copy';
+      }, 2000);
+    });
+  });
+});
+</script>
+
+</body>
+</html>

@@ -1,11 +1,11 @@
 <?php
 
 /**
- * NanoAgent Web Chat Example
- * 
- * Demonstrates how to build a persistent, session-aware chat interface.
- * Conversation history is stored in the PHP SESSION variable to maintain 
- * context across multiple HTTP requests.
+ * NanoAgent web chat.
+ *
+ * A conversation kept in the PHP session. Each request gives the agent the
+ * turns so far with setHistory(), sends the new message with chat(), and
+ * stores the reply. The timeline shows what the last reply took.
  */
 
 declare(strict_types=1);
@@ -13,6 +13,7 @@ declare(strict_types=1);
 session_start();
 
 require_once __DIR__ . '/../NanoAgent/autoloader.php';
+require_once __DIR__ . '/components/layout.php';
 
 use NanoAgent\Agent;
 
@@ -24,7 +25,7 @@ if (!isset($_SESSION['history'])) {
 // Handle request to reset the conversation history.
 if (isset($_POST['reset'])) {
     $_SESSION['history'] = [];
-    header("Location: " . $_SERVER['PHP_SELF']);
+    header('Location: ' . $_SERVER['PHP_SELF']);
     exit;
 }
 
@@ -37,92 +38,108 @@ $config = file_exists($configFile) ? require $configFile : [];
 $llmConfig = [
     'provider' => $config['provider'] ?? 'groq',
     'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-    'api_key'  => $config['api_key']  ?? ''
-];
+    'api_key'  => $config['api_key']  ?? '',
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
 
 try {
-    // Instantiate the Agent.
     $agent = new Agent(
         llm: $llmConfig,
-        systemPrompt: "You are a helpful and witty web assistant. Return answers in Markdown."
+        systemPrompt: 'You are a helpful and witty web assistant. Return answers in Markdown.'
     );
+    $agent->enableActivityLogging();
 } catch (Throwable $e) {
-    $error = "Agent initialization failed: " . $e->getMessage();
+    $error = 'Agent initialization failed: ' . $e->getMessage();
 }
 
 // Process user input from the chat form.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['message'])) {
-    $userMessage = trim($_POST['message']);
-    
-    // 1. Persist the user message to history.
+    $userMessage = trim((string) $_POST['message']);
+
+    // 1. Give the agent the conversation so far (user/assistant turns only;
+    //    error notes shown on the page are not part of the conversation).
+    if (isset($agent)) {
+        $agent->setHistory(array_values(array_filter(
+            $_SESSION['history'],
+            fn(array $m) => in_array($m['role'], ['user', 'assistant'], true)
+        )));
+    }
+
+    // 2. Persist the user message to history.
     $_SESSION['history'][] = ['role' => 'user', 'content' => $userMessage];
 
     try {
         if (isset($agent)) {
-             // 2. Query the AI Agent.
-             $response = $agent->chat($userMessage);
-             
-             // 3. Persist the agent's response to history.
-             $_SESSION['history'][] = ['role' => 'assistant', 'content' => $response];
+            // 3. Query the agent.
+            $response = $agent->chat($userMessage);
+
+            // 4. Persist the agent's response to history.
+            $_SESSION['history'][] = ['role' => 'assistant', 'content' => $response];
         }
     } catch (Throwable $e) {
         $error = $e->getMessage();
-        $_SESSION['history'][] = ['role' => 'system', 'content' => "Error: " . $e->getMessage()];
+        $_SESSION['history'][] = ['role' => 'system', 'content' => 'Error: ' . $e->getMessage()];
     }
 }
 
+$labels = ['user' => 'You', 'assistant' => 'Assistant', 'system' => 'Note'];
+
+example_page_start(
+    'Chat',
+    'A conversation kept in the PHP session. Each message is sent with the earlier turns, so the model remembers what was said.',
+    $agent ?? $llmConfig
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chat Example - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>NanoAgent Chat</h1>
-            <p>Persistent conversation with history.</p>
+
+<?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
+
+<div class="grid-split">
+    <div class="chat-container">
+        <div class="chat-header">
+            <h2>Conversation</h2>
+            <form method="post">
+                <button type="submit" name="reset" value="1" class="secondary">Clear conversation</button>
+            </form>
         </div>
 
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
+        <div class="chat-messages" id="messages">
+            <?php if (empty($_SESSION['history'])): ?>
+                <div class="message system">No messages yet. Say hello, then ask a follow-up that depends on your first message.</div>
+            <?php endif; ?>
 
-        <div class="chat-container">
-            <div class="chat-header">
-                <div style="font-weight:600;">Conversation</div>
-                <form method="POST" style="margin:0;">
-                    <button type="submit" name="reset" value="1" class="reset">Clear History</button>
-                </form>
-            </div>
-            
-            <div class="chat-messages" id="messages">
-                <?php if (empty($_SESSION['history'])): ?>
-                    <div class="message system">Start a conversation!</div>
-                <?php endif; ?>
-                
-                <?php foreach ($_SESSION['history'] as $msg): ?>
-                    <div class="message <?php echo htmlspecialchars($msg['role']); ?>">
-                        <strong><?php echo ucfirst(htmlspecialchars($msg['role'])); ?>:</strong>
-                        <?php echo nl2br(htmlspecialchars($msg['content'])); ?>
-                    </div>
-                <?php endforeach; ?>
-            </div>
+            <?php foreach ($_SESSION['history'] as $msg): ?>
+                <?php $role = in_array($msg['role'], ['user', 'assistant', 'system'], true) ? $msg['role'] : 'system'; ?>
+                <div class="message <?= e($role) ?>">
+                    <?php if ($role !== 'system'): ?>
+                        <div class="small muted"><?= e($labels[$role]) ?></div>
+                    <?php endif; ?>
+                    <?php if ($role === 'assistant'): ?>
+                        <?= example_markdown((string) $msg['content']) ?>
+                    <?php else: ?>
+                        <?= nl2br(e($msg['content'])) ?>
+                    <?php endif; ?>
+                </div>
+            <?php endforeach; ?>
+        </div>
 
-            <div class="chat-input">
-                <form method="POST" class="input-group">
-                    <input type="text" name="message" placeholder="Type your message..." required autofocus autocomplete="off">
-                    <button type="submit">Send</button>
-                </form>
-            </div>
+        <div class="chat-input">
+            <form method="post" class="input-group">
+                <input type="text" name="message" placeholder="Type a message" aria-label="Message" required autofocus autocomplete="off">
+                <button type="submit">Send</button>
+            </form>
         </div>
     </div>
-    <script>
-        // Auto-scroll to bottom
-        const messages = document.getElementById('messages');
-        messages.scrollTop = messages.scrollHeight;
-    </script>
-</body>
-</html>
+
+    <section class="panel">
+        <h2>Last reply</h2>
+        <p class="panel-note"><?= count(array_filter($_SESSION['history'], fn($m) => $m['role'] !== 'system')) ?> messages in the session, sent with <code>$agent->setHistory()</code>.</p>
+        <?php example_timeline(isset($agent) ? $agent->getActivityEvents() : [], 'Send a message to see the model call it made.'); ?>
+    </section>
+</div>
+
+<script>
+    // Keep the newest message in view.
+    var messages = document.getElementById('messages');
+    messages.scrollTop = messages.scrollHeight;
+</script>
+
+<?php example_page_end(); ?>

@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../NanoAgent/autoloader.php';
+require_once __DIR__ . '/ProvidersTest.php';
 
 $configPath = __DIR__ . '/../NanoAgent/config.php';
 

@@ -11,6 +11,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../NanoAgent/autoloader.php';
+require_once __DIR__ . '/components/layout.php';
 
 use NanoAgent\Agent;
 use NanoAgent\Tools\FunctionTool;
@@ -53,99 +54,119 @@ $inputText = "Hi, I'm Sarah Jenkins. I've been a Senior PHP Developer for about 
 
 // Support custom input via the web form.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['bio'])) {
-    $inputText = trim($_POST['bio']);
+    $inputText = trim((string) $_POST['bio']);
 }
 
-$agentResponse = "";
+$agentResponse = null;
+$error = null;
 
-try {
-    // Load configuration.
-    $configFile = __DIR__ . '/../NanoAgent/config.php';
-    $config     = file_exists($configFile) ? require $configFile : [];
+// Load configuration.
+$configFile = __DIR__ . '/../NanoAgent/config.php';
+$config     = file_exists($configFile) ? require $configFile : [];
 
-    $llmConfig = [
-        'provider' => $config['provider'] ?? 'groq',
-        'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
-        'api_key'  => $config['api_key']  ?? ''
-    ];
+$llmConfig = [
+    'provider' => $config['provider'] ?? 'groq',
+    'model'    => $config['model']    ?? 'llama-3.3-70b-versatile',
+    'api_key'  => $config['api_key']  ?? '',
+] + array_intersect_key($config, array_flip(['base_url', 'options'])); // base_url: any OpenAI-compatible endpoint
 
-    // 1. Instantiate the Agent with strict extraction instructions.
-    $agent = new Agent(
-        llm: $llmConfig,
-        systemPrompt: "You are a precise data extraction specialist. Your ONLY task is to identify profile details from the text and call the `save_profile` tool once. Answer only via tool call.",
-        tools: [$extractionTool]
-    );
+// 1. Instantiate the Agent with strict extraction instructions.
+$agent = new Agent(
+    llm: $llmConfig,
+    systemPrompt: "You are a precise data extraction specialist. Your ONLY task is to identify profile details from the text and call the `save_profile` tool once. Answer only via tool call.",
+    tools: [$extractionTool]
+);
+$agent->enableActivityLogging();
 
-    // 2. Process the text.
-    $agentResponse = $agent->chat($inputText);
-
-} catch (Throwable $e) {
-    $agentResponse = "Extraction Failed: " . $e->getMessage();
+// 2. Process the text on submit.
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    try {
+        $agentResponse = $agent->chat($inputText);
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 
+/** Show a typed value the way it came out of the tool call. */
+$typed = static function ($value): array {
+    if (is_bool($value)) {
+        return [$value ? 'true' : 'false', 'boolean'];
+    }
+    if (is_int($value) || is_float($value)) {
+        return [(string) $value, 'number'];
+    }
+    if (is_array($value)) {
+        return [implode(', ', array_map('strval', $value)), 'array of ' . count($value)];
+    }
+    return [(string) $value, 'string'];
+};
 
+$schemaFields = $extractionTool->toArray()['function']['parameters']['properties'] ?? [];
+$required = $extractionTool->toArray()['function']['parameters']['required'] ?? [];
+
+example_page_start(
+    'Structured output',
+    'The model reads free text and fills in a tool schema. The tool arguments are your typed data, checked against the JSON Schema you wrote.',
+    $agent
+);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Structured Output - NanoAgent</title>
-    <link rel="stylesheet" href="style.css">
-    <style>
-        .json-box { background: #1e1e1e; color: #d4d4d4; padding: 1rem; border-radius: 4px; font-family: monospace; white-space: pre-wrap; overflow-x: auto; }
-        .key { color: #9cdcfe; }
-        .string { color: #ce9178; }
-        .number { color: #b5cea8; }
-        .boolean { color: #569cd6; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="index.php" class="nav-back">Back to Examples</a>
-            <h1>Structured Data Extraction</h1>
-            <p>Turn unstructured text into JSON data.</p>
+
+<div class="grid-split-inv">
+    <form method="post" class="panel panel-request">
+        <h2>Text to read</h2>
+        <label class="field">
+            <span>Profile text</span>
+            <textarea name="bio" rows="9" required><?= e($inputText) ?></textarea>
+            <small>Any bio, email or CV fragment. Missing details stay empty.</small>
+        </label>
+        <div class="form-actions">
+            <button type="submit">Extract profile</button>
         </div>
+    </form>
 
-        <?php include __DIR__ . '/components/agent_config.php'; ?>
+    <div class="stack">
+        <?php example_error($error, 'Check the provider, model and API key in NanoAgent/config.php.'); ?>
 
-        <div class="grid-split">
-            <div class="card">
-                <h2>📝 Input Text</h2>
-                <form method="POST">
-                    <textarea name="bio" rows="6" style="width:100%; padding:0.5rem; border:1px solid #ddd; border-radius:4px; font-family:inherit;"><?php echo htmlspecialchars($inputText); ?></textarea>
-                    <button type="submit" style="margin-top:1rem;">Extract Data</button>
-                </form>
-            </div>
+        <section class="panel">
+            <h2>Extracted profile</h2>
+            <?php if ($extractedData !== null): ?>
+                <div class="stack">
+                <div class="table-scroll">
+                    <table>
+                        <thead><tr><th>Field</th><th>Value</th><th>Type</th></tr></thead>
+                        <tbody>
+                            <?php foreach ($schemaFields as $field => $spec): ?>
+                                <tr>
+                                    <td><code><?= e($field) ?></code><?= in_array($field, $required, true) ? ' <span class="muted small">required</span>' : '' ?></td>
+                                    <?php if (array_key_exists($field, $extractedData)): ?>
+                                        <?php [$shown, $kind] = $typed($extractedData[$field]); ?>
+                                        <td><?= e($shown) ?></td>
+                                        <td class="muted"><?= e($kind) ?></td>
+                                    <?php else: ?>
+                                        <td class="muted">Not in the text</td>
+                                        <td class="muted">-</td>
+                                    <?php endif; ?>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="small muted">Tool arguments as received</p>
+                <pre class="json-box"><?= e(json_encode($extractedData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?></pre>
+                </div>
+            <?php elseif ($agentResponse !== null): ?>
+                <div class="notice">The model answered without calling <code>save_profile</code>, so nothing was extracted. Its reply:</div>
+                <?= example_markdown($agentResponse) ?>
+            <?php else: ?>
+                <p class="answer-empty">Run the extraction. The model calls <code>save_profile</code> once with the fields it found.</p>
+            <?php endif; ?>
+        </section>
 
-            <div class="card">
-                <h2>📊 Extracted Data</h2>
-                <?php if ($extractedData): ?>
-                    <div class="json-box"><?php 
-                        $json = json_encode($extractedData, JSON_PRETTY_PRINT);
-                        // Simple syntax highlighting
-                        $json = preg_replace('/"([^"]+)":/', '<span class="key">"$1":</span>', $json);
-                        $json = preg_replace('/"([^"]+)"(?=[,\s])/', '<span class="string">"$1"</span>', $json);
-                        $json = preg_replace('/\b(\d+)\b/', '<span class="number">$1</span>', $json);
-                        $json = preg_replace('/\b(true|false)\b/', '<span class="boolean">$1</span>', $json);
-                        echo $json;
-                    ?></div>
-                    <div class="agent-resp" style="margin-top:1rem; font-size:0.9rem; color:#666;">
-                        <strong>Agent Response:</strong> <?php echo htmlspecialchars($agentResponse); ?>
-                    </div>
-                <?php else: ?>
-                    <div style="padding:2rem; text-align:center; color:#888;">
-                        <?php if (str_contains($agentResponse, 'Error')): ?>
-                            <div class="error-box"><?php echo htmlspecialchars($agentResponse); ?></div>
-                        <?php else: ?>
-                            <p>No data extracted yet. Try clicking "Extract Data" or check your API key.</p>
-                            <?php if (($llmConfig['provider'] ?? '') === 'mock') echo "<p><small>Note: MockProvider might not trigger tools dynamically.</small></p>"; ?>
-                        <?php endif; ?>
-                    </div>
-                <?php endif; ?>
-            </div>
-        </div>
+        <section class="panel">
+            <h2>What the agent did</h2>
+            <?php example_timeline($agent->getActivityEvents()); ?>
+        </section>
     </div>
-</body>
-</html>
+</div>
+
+<?php example_page_end(); ?>

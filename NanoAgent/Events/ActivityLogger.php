@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace NanoAgent\Events;
 
+use NanoAgent\Usage\UsageEntry;
+
 /**
  * Standard event logger for capturing Agent activity.
  * capable of formatting logs for display or debugging.
@@ -53,6 +55,16 @@ class ActivityLogger
                 $messages[] = "✅ Result from {$data['name']}: $output";
             } elseif ($evt === 'request.start_stream') {
                 $messages[] = "📡 Streaming response started...";
+            } elseif ($evt === 'usage' && $data instanceof UsageEntry) {
+                $messages[] = sprintf(
+                    "💰 Usage: %d in / %d out / %d total tokens on %s (%s) — est. $%.6f",
+                    $data->promptTokens,
+                    $data->completionTokens,
+                    $data->totalTokens,
+                    $data->model !== '' ? $data->model : 'unknown model',
+                    $data->provider,
+                    $data->estimatedCost
+                );
             }
         }
         return $messages;
